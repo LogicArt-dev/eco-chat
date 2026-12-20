@@ -63,20 +63,18 @@ npm run typecheck
 npm run build
 ```
 
-## Deploy to Cloudflare Pages (via GitHub)
+## Deploy to Cloudflare Workers & Pages (via GitHub)
 
-This is a **pure static site** — do **not** add `wrangler.toml` or deploy it as a Worker.
+This repository is configured with `wrangler.toml` to deploy `./dist` as static assets with SPA fallback (`not_found_handling = "single-page-application"`).
 
-1. Push this repository to GitHub.
-2. In the **Cloudflare Dashboard**, go to **Workers & Pages → Create → Pages → Connect to Git**.
-3. Select your `eco-chat` repository.
-4. Use these build settings:
-   - **Framework preset**: `Vite` (or `None`)
+1. Push this repository to GitHub (`LogicArt-dev/eco-chat`).
+2. In the **Cloudflare Dashboard**, go to **Workers & Pages → Create → Import a repository**.
+3. Select `LogicArt-dev/eco-chat`.
+4. Cloudflare will detect `wrangler.toml` automatically:
    - **Build command**: `npm run build`
-   - **Build output directory**: `dist`
-5. Click **Save and Deploy**.
+   - **Output directory**: `./dist` (configured in `wrangler.toml`)
 
-No environment variables or secrets are required.
+No backend code, environment variables, or secrets are required.
 
 ## License
 
