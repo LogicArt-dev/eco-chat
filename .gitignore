@@ -1,0 +1,17 @@
+# Dependencies & build output
+node_modules/
+dist/
+build/
+coverage/
+
+# Environment variables
+.env
+.env.*
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db
+
+# Local verification artifacts
+.playwright-cli/

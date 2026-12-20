@@ -1,0 +1,6 @@
+{
+  "name": "eco-gateway",
+  "description": "Self-contained Cloudflare Worker AI gateway with dynamic model discovery, multi-key rotation, failover, and zero runtime dependencies.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
