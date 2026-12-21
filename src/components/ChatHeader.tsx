@@ -1,6 +1,6 @@
 import type { UiCopy } from "../i18n";
 import type { BrandMode } from "../utils/chat";
-import { BrandLogo } from "./BrandLogo";
+import { BotAvatar } from "./BotAvatar";
 
 interface ChatHeaderProps {
   appName: string;
@@ -48,7 +48,7 @@ export function ChatHeader({
         </button>
 
         <div className="header-brand">
-          <BrandLogo size={30} className="header-logo" />
+          <BotAvatar size={32} className="header-logo" alt="رفيق Rafeeq" />
           <h1 className="header-title">{appName}</h1>
         </div>
       </div>

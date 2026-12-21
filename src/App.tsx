@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { APP_CONFIG } from "./appConfig";
+import { AboutModal } from "./components/AboutModal";
 import { ChatHeader } from "./components/ChatHeader";
 import { Composer } from "./components/Composer";
 import { ErrorBanner } from "./components/ErrorBanner";
@@ -82,6 +83,8 @@ export function App() {
   );
 
   const [draft, setDraft] = useState("");
+  const [focusSignal, setFocusSignal] = useState(0);
+  const [aboutOpen, setAboutOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<ChatErrorState | null>(null);
 
@@ -247,6 +250,25 @@ export function App() {
     void dispatchRequest(activeSessionId, activeAppId, historyWithoutLastAssistant);
   };
 
+  const handleEditMessage = (messageId: string) => {
+    const targetIndex = messages.findIndex((m) => m.id === messageId && m.role === "user");
+    if (targetIndex === -1) return;
+
+    cancelInFlight();
+    setError(null);
+
+    const targetMessage = messages[targetIndex];
+    const remaining = messages.slice(0, targetIndex);
+    setMessages(remaining);
+    if (remaining.length === 0) {
+      deleteSessionMessages(activeSessionId);
+    } else {
+      saveSessionMessages(activeSessionId, remaining);
+    }
+    setDraft(targetMessage.content);
+    setFocusSignal((n) => n + 1);
+  };
+
   const handleNewChat = () => {
     cancelInFlight();
     setError(null);
@@ -328,6 +350,10 @@ export function App() {
         onRenameSession={handleRenameSession}
         onDeleteSession={handleDeleteSession}
         onClearCurrent={handleClearCurrent}
+        onOpenAbout={() => {
+          closeOnMobile();
+          setAboutOpen(true);
+        }}
       />
 
       <div className="chat-main-shell">
@@ -371,6 +397,7 @@ export function App() {
           loading={loading}
           copy={copy}
           onRegenerate={handleRegenerate}
+          onEditMessage={handleEditMessage}
           onQuickPrompt={sendMessageText}
         />
 
@@ -381,8 +408,15 @@ export function App() {
           copy={copy}
           onChange={setDraft}
           onSubmit={handleSend}
+          focusSignal={focusSignal}
         />
       </div>
+
+      <AboutModal
+        open={aboutOpen}
+        copy={copy}
+        onClose={() => setAboutOpen(false)}
+      />
     </div>
   );
 }

@@ -1,10 +1,11 @@
-/* LogicArt AI — Service Worker (production only) */
-const CACHE_NAME = "logicart-ai-shell-v1";
+/* رفيق Rafeeq — Service Worker (production only) */
+const CACHE_NAME = "rafeeq-ai-v2";
 const GATEWAY_ORIGIN = "https://eco-gateway.logicart.workers.dev";
 const APP_SHELL = [
   "/",
   "/index.html",
   "/manifest.webmanifest",
+  "/logo.png",
   "/logo.svg",
   "/bot-avatar.svg",
 ];

@@ -3,7 +3,7 @@ import { APP_CONFIG } from "../appConfig";
 import { usePWAInstall } from "../hooks/usePWAInstall";
 import type { UiCopy } from "../i18n";
 import { filterSessions, type ChatSessionMeta } from "../utils/chat";
-import { BrandLogo } from "./BrandLogo";
+import { BotAvatar } from "./BotAvatar";
 
 interface SidebarProps {
   open: boolean;
@@ -16,6 +16,7 @@ interface SidebarProps {
   onRenameSession: (sessionId: string, newTitle: string) => void;
   onDeleteSession: (sessionId: string) => void;
   onClearCurrent: () => void;
+  onOpenAbout: () => void;
 }
 
 export function Sidebar({
@@ -29,6 +30,7 @@ export function Sidebar({
   onRenameSession,
   onDeleteSession,
   onClearCurrent,
+  onOpenAbout,
 }: SidebarProps) {
   const [query, setQuery] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -68,7 +70,7 @@ export function Sidebar({
       >
         <div className="sidebar-head">
           <div className="sidebar-brand">
-            <BrandLogo size={36} className="sidebar-logo" />
+            <BotAvatar size={36} className="sidebar-logo" alt="رفيق Rafeeq" />
             <div className="sidebar-brand-text">
               <span className="sidebar-brand-name">{copy.brandName}</span>
               <span className="sidebar-tagline">{copy.tagline}</span>
@@ -278,6 +280,29 @@ export function Sidebar({
               <path d="M6 6l1 14h10l1-14" />
             </svg>
             <span>{copy.clearChat}</span>
+          </button>
+
+          <button
+            type="button"
+            className="sidebar-foot-btn"
+            onClick={onOpenAbout}
+          >
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="10" />
+              <line x1="12" y1="16" x2="12" y2="12" />
+              <line x1="12" y1="8" x2="12.01" y2="8" />
+            </svg>
+            <span>{copy.aboutLabel}</span>
           </button>
 
           {!isInstalled && isInstallable && (

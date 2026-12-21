@@ -1004,10 +1004,27 @@ a:focus-visible {
   align-items: flex-start;
 }
 
+.user-stack {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.user-footer {
+  margin-top: 4px;
+  padding-inline: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .bubble {
   max-width: 100%;
   padding: 13px 18px;
   border-radius: 22px;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .bubble-user {
@@ -1035,6 +1052,8 @@ a:focus-visible {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .assistant-footer {
@@ -1044,12 +1063,6 @@ a:focus-visible {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 14px;
-}
-
-.message-meta {
-  font-size: 0.72rem;
-  color: var(--text-subtle);
-  font-variant-numeric: tabular-nums;
 }
 
 .message-actions {
@@ -1078,6 +1091,8 @@ a:focus-visible {
 /* Safe Markdown */
 .md-content {
   font-size: 0.96875rem;
+  user-select: text;
+  -webkit-user-select: text;
   line-height: 1.75;
   overflow-wrap: anywhere;
 }
@@ -1436,6 +1451,47 @@ html[dir="rtl"] .icon-send {
   }
 }
 
+@media (max-width: 480px) {
+  .chat-header {
+    gap: 6px;
+    padding-inline: 10px;
+  }
+
+  .header-start {
+    gap: 6px;
+  }
+
+  .header-brand {
+    gap: 6px;
+  }
+
+  .header-logo {
+    width: 28px;
+    height: 28px;
+  }
+
+  .header-title {
+    font-size: 0.88rem;
+  }
+
+  .chat-header .icon-btn {
+    width: 36px;
+    height: 36px;
+  }
+
+  .mode-pill-toggle {
+    padding: 2px;
+    gap: 1px;
+  }
+
+  .mode-pill-btn {
+    min-height: 30px;
+    padding-inline: 8px;
+    font-size: 0.7rem;
+    white-space: nowrap;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ambient-mesh {
     animation: none;
@@ -1463,4 +1519,92 @@ html[dir="rtl"] .icon-send {
   .msg-action-btn {
     transition: none;
   }
+}
+
+/* ==========================================================================
+   About Modal
+   ========================================================================== */
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(5, 8, 13, 0.72);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.about-modal {
+  position: relative;
+  width: min(100%, 380px);
+  padding: 32px 26px 26px;
+  border-radius: 26px;
+  border: 1px solid var(--border-strong);
+  background: rgba(17, 24, 39, 0.92);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.52), var(--accent-glow);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  animation: messageEnter 200ms ease-out both;
+}
+
+.about-close-btn {
+  position: absolute;
+  top: 14px;
+  inset-inline-end: 14px;
+}
+
+.about-logo-wrap {
+  width: 96px;
+  height: 96px;
+  border-radius: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(11, 15, 20, 0.86);
+  border: 1px solid var(--accent-border);
+  box-shadow: var(--accent-glow);
+  margin-bottom: 18px;
+}
+
+.about-logo {
+  display: block;
+  border-radius: 16px;
+  object-fit: contain;
+}
+
+.about-title {
+  margin: 0 0 6px;
+  font-size: 1.5rem;
+  font-weight: 700;
+  color: var(--pure-white);
+}
+
+.about-tagline {
+  margin: 0 0 12px;
+  font-size: 0.95rem;
+  color: var(--text-muted);
+  line-height: 1.65;
+}
+
+.about-version {
+  margin: 0 0 22px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-soft);
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 0.78rem;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.about-done-btn {
+  min-width: 140px;
 }

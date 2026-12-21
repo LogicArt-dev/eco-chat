@@ -5,3 +5,4 @@ export const CHATS_INDEX_KEY = "logicart_chats_index";
 export const CHAT_SESSION_PREFIX = "logicart_chat_";
 export const MODE_STORAGE_KEY = "logicart_mode";
 export const REQUEST_TIMEOUT_MS = 30000;
+export const APP_VERSION = "1.0.0";

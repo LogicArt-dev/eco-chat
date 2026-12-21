@@ -413,18 +413,3 @@ export async function sendChatRequest(
     }
   }
 }
-
-export function formatAssistantMeta(
-  message: Pick<ChatMessage, "provider" | "model" | "latencyMs">
-): string | null {
-  if (!message.provider && !message.model && message.latencyMs == null) {
-    return null;
-  }
-  const parts: string[] = [];
-  if (message.provider) parts.push(message.provider);
-  if (message.model) parts.push(message.model);
-  if (typeof message.latencyMs === "number" && Number.isFinite(message.latencyMs)) {
-    parts.push(`${Math.round(message.latencyMs)}ms`);
-  }
-  return parts.length > 0 ? parts.join(" · ") : null;
-}

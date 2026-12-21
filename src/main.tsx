@@ -16,9 +16,11 @@ import "./styles.css";
 // Register Service Worker in production only
 if (import.meta.env.PROD && "serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("/service-worker.js").catch(() => {
-      // Ignore registration failures in sandboxed iframes
-    });
+    navigator.serviceWorker
+      .register("/service-worker.js", { updateViaCache: "none" })
+      .catch(() => {
+        // Ignore registration failures in sandboxed iframes
+      });
   });
 }
 

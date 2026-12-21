@@ -30,6 +30,7 @@ interface ComposerProps {
   copy: UiCopy;
   onChange: (value: string) => void;
   onSubmit: () => void;
+  focusSignal?: number;
 }
 
 const MAX_TEXTAREA_HEIGHT = 160;
@@ -41,6 +42,7 @@ export function Composer({
   copy,
   onChange,
   onSubmit,
+  focusSignal = 0,
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
@@ -55,6 +57,12 @@ export function Composer({
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, MAX_TEXTAREA_HEIGHT)}px`;
   }, [value]);
+
+  useEffect(() => {
+    if (focusSignal > 0) {
+      textareaRef.current?.focus();
+    }
+  }, [focusSignal]);
 
   useEffect(() => {
     return () => {

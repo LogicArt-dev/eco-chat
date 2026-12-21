@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>LogicArt AI — Floating Embed Snippet</title>
+    <title>رفيق Rafeeq — Floating Embed Snippet</title>
     <style>
       :root {
         --bg: #0b0f14;
@@ -154,7 +154,7 @@
   </head>
   <body>
     <div class="wrap">
-      <h1>LogicArt AI — كود التضمين العائم لـ 50+ تطبيق</h1>
+      <h1>رفيق Rafeeq — كود التضمين العائم لـ 50+ تطبيق</h1>
       <p>
         اختر التطبيق، ثم انسخ الكود وألصقه قبل <code>&lt;/body&gt;</code> في أي تطبيق ويب.
         يتم فتح الدردشة داخل لوحة سفلية (Bottom Sheet) متجاوبة بحدود Logic Cyan <code>#00E5FF</code>.
@@ -164,7 +164,7 @@
         <button class="chip active" data-app="lulu" type="button">لؤلؤ (lulu)</button>
         <button class="chip" data-app="sakina" type="button">سكينة (sakina)</button>
         <button class="chip" data-app="hasem" type="button">حاسم (hasem)</button>
-        <button class="chip" data-app="logicart" type="button">LogicArt AI</button>
+        <button class="chip" data-app="logicart" type="button">رفيق Rafeeq</button>
         <button class="copy-btn" id="copyBtn" type="button">نسخ الكود</button>
       </div>
 
@@ -172,18 +172,18 @@
     </div>
 
     <!-- Live floating button demo -->
-    <button class="la-fab" id="laFab" type="button" aria-label="فتح مساعد LogicArt AI">
-      <img src="/bot-avatar.svg" alt="LogicArt AI" />
+    <button class="la-fab" id="laFab" type="button" aria-label="فتح مساعد رفيق Rafeeq">
+      <img src="/bot-avatar.svg" alt="رفيق Rafeeq" />
     </button>
-    <div class="la-sheet-backdrop" id="laBackdrop" role="dialog" aria-modal="true" aria-label="LogicArt AI">
+    <div class="la-sheet-backdrop" id="laBackdrop" role="dialog" aria-modal="true" aria-label="رفيق Rafeeq">
       <div class="la-sheet">
         <div class="la-sheet-bar">
-          <span id="laTitle">LogicArt AI · lulu</span>
+          <span id="laTitle">رفيق Rafeeq · lulu</span>
           <button class="la-sheet-close" id="laClose" type="button">إغلاق</button>
         </div>
         <iframe
           id="laFrame"
-          title="LogicArt AI Chat"
+          title="رفيق Rafeeq Chat"
           src="about:blank"
           allow="microphone"
           loading="lazy"
@@ -196,7 +196,7 @@
       let currentApp = "lulu";
 
       function buildSnippet(app) {
-        return `<!-- LogicArt AI Floating Chat (${app}) -->
+        return `<!-- رفيق Rafeeq Floating Chat (${app}) -->
 <style>
   .la-fab{position:fixed;bottom:20px;left:20px;width:58px;height:58px;border-radius:50%;border:2px solid #00E5FF;background:#0B0F14;padding:6px;cursor:pointer;box-shadow:0 10px 30px rgba(0,229,255,.22);z-index:9999}
   .la-fab img{width:100%;height:100%;display:block}
@@ -207,18 +207,18 @@
   .la-bar button{background:transparent;border:1px solid #1F2937;color:#F9FAFB;border-radius:6px;padding:4px 10px;cursor:pointer}
   .la-sheet iframe{flex:1;width:100%;border:0;background:#0B0F14}
 </style>
-<button class="la-fab" id="laFab" type="button" aria-label="Open LogicArt AI Chat">
-  <img src="${BASE}/bot-avatar.svg" alt="LogicArt AI" />
+<button class="la-fab" id="laFab" type="button" aria-label="Open رفيق Rafeeq Chat">
+  <img src="${BASE}/bot-avatar.svg" alt="رفيق Rafeeq" />
 </button>
 <div class="la-backdrop" id="laBackdrop">
   <div class="la-sheet">
     <div class="la-bar">
-      <span>LogicArt AI</span>
+      <span>رفيق Rafeeq</span>
       <button type="button" id="laClose">إغلاق</button>
     </div>
     <iframe
-      src="${BASE}/?app=${app}&theme=dark&lang=ar"
-      title="LogicArt AI"
+      src="${BASE}/?app=${app}&lang=ar"
+      title="رفيق Rafeeq"
       allow="microphone"
       loading="lazy"
     ></iframe>
@@ -243,7 +243,7 @@
 
       function render() {
         codeEl.textContent = buildSnippet(currentApp);
-        titleEl.textContent = `LogicArt AI · ${currentApp}`;
+        titleEl.textContent = `رفيق Rafeeq · ${currentApp}`;
       }
 
       document.querySelectorAll(".chip").forEach((btn) => {
@@ -267,7 +267,7 @@
       });
 
       document.getElementById("laFab").addEventListener("click", () => {
-        frameEl.src = `${BASE}/?app=${currentApp}&theme=dark&lang=ar`;
+        frameEl.src = `${BASE}/?app=${currentApp}&lang=ar`;
         backdropEl.classList.add("open");
       });
       document.getElementById("laClose").addEventListener("click", () => {

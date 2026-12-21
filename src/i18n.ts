@@ -36,9 +36,13 @@ export type UiCopy = {
   dismiss: string;
   technicalDetails: string;
   copyMessage: string;
+  editMessage: string;
   copyCode: string;
   copied: string;
   regenerate: string;
+  aboutLabel: string;
+  aboutTagline: string;
+  aboutVersionLabel: string;
   typing: string;
   messageListLabel: string;
   gatewayError: string;
@@ -87,9 +91,13 @@ const COPY: Record<Lang, UiCopy> = {
     dismiss: "إغلاق",
     technicalDetails: "التفاصيل التقنية",
     copyMessage: "نسخ",
+    editMessage: "تعديل",
     copyCode: "نسخ الكود",
     copied: "تم النسخ",
     regenerate: "إعادة التوليد",
+    aboutLabel: "عن التطبيق",
+    aboutTagline: "هندسة الفن.. وإبداع التكنولوجيا.",
+    aboutVersionLabel: "الإصدار",
     typing: "رفيق يكتب...",
     messageListLabel: "سجل المحادثة",
     gatewayError: LOGICART_GATEWAY_ERROR_AR,
@@ -136,9 +144,13 @@ const COPY: Record<Lang, UiCopy> = {
     dismiss: "Dismiss",
     technicalDetails: "Technical details",
     copyMessage: "Copy",
+    editMessage: "Edit",
     copyCode: "Copy code",
     copied: "Copied",
     regenerate: "Regenerate",
+    aboutLabel: "About",
+    aboutTagline: "هندسة الفن.. وإبداع التكنولوجيا.",
+    aboutVersionLabel: "Version",
     typing: "Rafeeq is typing...",
     messageListLabel: "Chat messages",
     gatewayError: LOGICART_GATEWAY_ERROR_AR,

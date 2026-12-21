@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { UiCopy } from "../i18n";
-import { formatAssistantMeta, type BrandMode, type ChatMessage } from "../utils/chat";
-import { BrandLogo } from "./BrandLogo";
+import type { BrandMode, ChatMessage } from "../utils/chat";
+import { BotAvatar } from "./BotAvatar";
 import { MarkdownContent } from "./MarkdownContent";
 
 interface MessageListProps {
@@ -13,6 +13,7 @@ interface MessageListProps {
   loading: boolean;
   copy: UiCopy;
   onRegenerate: () => void;
+  onEditMessage: (messageId: string) => void;
   onQuickPrompt: (prompt: string) => void;
 }
 
@@ -25,6 +26,7 @@ export function MessageList({
   loading,
   copy,
   onRegenerate,
+  onEditMessage,
   onQuickPrompt,
 }: MessageListProps) {
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -68,16 +70,8 @@ export function MessageList({
         <section className="welcome-hero" aria-label={copy.welcomeGreeting}>
           <div className="welcome-visual">
             <div className="welcome-logo-frame">
-              <BrandLogo size={68} className="welcome-logo-img" />
+              <BotAvatar size={72} className="welcome-logo-img" alt="رفيق Rafeeq" />
             </div>
-            <img
-              src="/bot-avatar.svg"
-              alt=""
-              width="34"
-              height="34"
-              className="welcome-avatar-badge"
-              aria-hidden="true"
-            />
           </div>
 
           <p className="welcome-mode-kicker">
@@ -117,40 +111,38 @@ export function MessageList({
             if (isUser) {
               return (
                 <article key={msg.id} className="message-row message-row-user msg-enter">
-                  <div className="bubble bubble-user">
-                    <p className="message-text" dir="auto">
-                      {msg.content}
-                    </p>
+                  <div className="user-stack">
+                    <div className="bubble bubble-user">
+                      <p className="message-text" dir="auto">
+                        {msg.content}
+                      </p>
+                    </div>
+                    <div className="user-footer">
+                      <button
+                        type="button"
+                        className="msg-action-btn"
+                        onClick={() => onEditMessage(msg.id)}
+                        aria-label={copy.editMessage}
+                      >
+                        {copy.editMessage}
+                      </button>
+                    </div>
                   </div>
                 </article>
               );
             }
 
-            const meta = formatAssistantMeta(msg);
             const isLastAssistant = index === lastAssistantIndex;
 
             return (
               <article key={msg.id} className="message-row message-row-assistant msg-enter">
-                <img
-                  src="/bot-avatar.svg"
-                  alt=""
-                  width="34"
-                  height="34"
-                  className="bot-avatar"
-                  aria-hidden="true"
-                />
+                <BotAvatar size={34} className="bot-avatar" decorative />
                 <div className="assistant-stack">
                   <div className="bubble bubble-assistant">
                     <MarkdownContent content={msg.content} copy={copy} />
                   </div>
 
                   <div className="assistant-footer">
-                    {meta && (
-                      <span className="message-meta" dir="ltr">
-                        {meta}
-                      </span>
-                    )}
-
                     <div className="message-actions">
                       <button
                         type="button"
@@ -184,14 +176,7 @@ export function MessageList({
               role="status"
               aria-label={copy.typing}
             >
-              <img
-                src="/bot-avatar.svg"
-                alt=""
-                width="34"
-                height="34"
-                className="bot-avatar"
-                aria-hidden="true"
-              />
+              <BotAvatar size={34} className="bot-avatar" decorative />
               <div className="assistant-stack">
                 <div className="bubble bubble-assistant bubble-typing">
                   <span className="typing-dots" aria-hidden="true">

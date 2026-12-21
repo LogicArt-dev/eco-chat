@@ -5,7 +5,6 @@ import {
   createSessionMeta,
   deriveChatTitle,
   filterSessions,
-  formatAssistantMeta,
   getSessionStorageKey,
   parseGatewayErrorPayload,
   parseGatewaySuccessPayload,
@@ -25,6 +24,14 @@ test("parseUrlParams defaults to logicart (رفيق Rafeeq) and preserves lulu/s
   assert.equal(empty.appId, "logicart");
   assert.equal(empty.lang, "ar");
   assert.equal(APP_CONFIG.logicart.name, "رفيق Rafeeq");
+  assert.equal(
+    APP_CONFIG.logicart.welcome,
+    "أهلاً بك! أنا رفيق، المساعد الرسمي لشركة LogicArt. كيف أساعدك اليوم؟"
+  );
+  assert.equal(
+    APP_CONFIG.logicart.systemPrompt.includes("أنا رفيق، المساعد الرسمي لشركة LogicArt."),
+    true
+  );
 
   for (const id of ["logicart", "lulu", "sakina", "hasem", "default"]) {
     const res = parseUrlParams(`?app=${id}`);
@@ -112,8 +119,4 @@ test("parseGatewayErrorPayload uses LogicArt Arabic copy and preserves technical
     model: "gemini-2.5-flash",
     latencyMs: 280,
   });
-  assert.equal(
-    formatAssistantMeta({ provider: "gemini", model: "gemini-2.5-flash", latencyMs: 280 }),
-    "gemini · gemini-2.5-flash · 280ms"
-  );
 });
