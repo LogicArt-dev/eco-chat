@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "LogicArt AI",
-  "short_name": "LogicArt",
-  "description": "مساعد الذكاء الاصطناعي الرسمي من LogicArt — نبرهن، لا نعد.",
+  "name": "رفيق Rafeeq",
+  "short_name": "رفيق",
+  "description": "LogicArt — هندسة الفن.. وإبداع التكنولوجيا.",
   "lang": "ar",
   "dir": "rtl",
   "start_url": "/",
@@ -12,28 +12,28 @@
   "theme_color": "#0B0F14",
   "icons": [
     {
-      "src": "/logo.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any"
-    },
-    {
-      "src": "/icon-192.png",
+      "src": "/logo.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icon-512.png",
+      "src": "/logo.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icon-maskable-512.png",
+      "src": "/logo.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
+    },
+    {
+      "src": "/logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
     }
   ]
 }

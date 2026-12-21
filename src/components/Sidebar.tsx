@@ -68,9 +68,9 @@ export function Sidebar({
       >
         <div className="sidebar-head">
           <div className="sidebar-brand">
-            <BrandLogo size={32} className="sidebar-logo" />
+            <BrandLogo size={36} className="sidebar-logo" />
             <div className="sidebar-brand-text">
-              <span className="sidebar-brand-name">LogicArt AI</span>
+              <span className="sidebar-brand-name">{copy.brandName}</span>
               <span className="sidebar-tagline">{copy.tagline}</span>
             </div>
           </div>

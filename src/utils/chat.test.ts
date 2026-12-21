@@ -19,12 +19,12 @@ import {
 import { APP_CONFIG } from "../appConfig";
 import { LOGICART_GATEWAY_ERROR_AR } from "../i18n";
 
-test("parseUrlParams defaults to logicart when ?app is missing and preserves lulu/sakina/hasem/default", () => {
+test("parseUrlParams defaults to logicart (رفيق Rafeeq) and preserves lulu/sakina/hasem/default", () => {
   const empty = parseUrlParams("");
   assert.equal(empty.appStatus, "defaulted");
   assert.equal(empty.appId, "logicart");
-  assert.equal(empty.theme, null);
   assert.equal(empty.lang, "ar");
+  assert.equal(APP_CONFIG.logicart.name, "رفيق Rafeeq");
 
   for (const id of ["logicart", "lulu", "sakina", "hasem", "default"]) {
     const res = parseUrlParams(`?app=${id}`);
@@ -32,11 +32,10 @@ test("parseUrlParams defaults to logicart when ?app is missing and preserves lul
     assert.equal(res.appId, id);
   }
 
-  const unknown = parseUrlParams("?app=unknown-xyz&theme=light&lang=en");
+  const unknown = parseUrlParams("?app=unknown-xyz&lang=en");
   assert.equal(unknown.appStatus, "unknown");
   assert.equal(unknown.requestedAppId, "unknown-xyz");
   assert.equal(unknown.appId, "logicart");
-  assert.equal(unknown.theme, "light");
   assert.equal(unknown.lang, "en");
 
   assert.equal(resolveAppId("constructor"), "logicart");
@@ -48,7 +47,6 @@ test("session index and storage keys follow logicart_chat_<id> convention", () =
   const s2 = createSessionMeta("sakina", "أذكار الصباح", 200, "id-2");
   const parsed = parseSessionsIndex(JSON.stringify([s1, s2, { invalid: true }]));
   assert.equal(parsed.length, 2);
-  // Sorted newest updatedAt first
   assert.equal(parsed[0].id, "id-2");
   assert.equal(filterSessions(parsed, "أذكار").length, 1);
   assert.equal(deriveChatTitle("   مرحباً   بكم في  تجربة   جديدة  "), "مرحباً بكم في تجربة جديدة");

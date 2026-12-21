@@ -15,7 +15,7 @@ export function BrandLogo({ size = 32, className = "" }: BrandLogoProps) {
   return (
     <img
       src={src}
-      alt="LogicArt AI"
+      alt="رفيق Rafeeq"
       width={size}
       height={size}
       className={className}

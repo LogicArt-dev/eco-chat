@@ -1,19 +1,17 @@
-# LogicArt AI (`eco-chat`)
+# رفيق Rafeeq — LogicArt (`eco-chat`)
 
-The official standalone **LogicArt AI** Progressive Web App and Capacitor Android hybrid app, built with **React + Vite** and styled with **LogicArt Brand Book v2.0**.
+The official standalone **رفيق Rafeeq** Progressive Web App and Capacitor Android hybrid app — **LogicArt — هندسة الفن.. وإبداع التكنولوجيا**.
 
-> **نبرهن، لا نعد.**
-
+- Dark-first soft glass interface (`#0B0F14` / `#111827`) with **Logic Mode** (`#00E5FF`) and **Art Mode** (`#FF2DAA → #7C3AED`).
 - Pure frontend static build (`./dist`) — zero API keys, zero `dangerouslySetInnerHTML`.
-- Local `@fontsource` fonts only (`Cairo`, `Tajawal`, `Space Grotesk`, `Plus Jakarta Sans`).
+- Local `@fontsource` fonts only (`Cairo`, `IBM Plex Sans Arabic`, `Space Grotesk`, `Plus Jakarta Sans`).
 - Compatible with Cloudflare Workers static assets (`wrangler.toml` untouched) and Capacitor Android debug APK CI.
 
 ## URL Parameters
 
 | Parameter | Values | Default | Behavior |
 | --- | --- | --- | --- |
-| `app` | `logicart`, `lulu`, `sakina`, `hasem`, `default` | `logicart` | Defaults to **LogicArt AI** when omitted. Unknown values fall back to `logicart` with a subtle notice. |
-| `theme` | `dark`, `light` | `dark` | Initial theme (overridden by live header toggle, saved locally). |
+| `app` | `logicart`, `lulu`, `sakina`, `hasem`, `default` | `logicart` | Defaults to **رفيق Rafeeq** when omitted. Unknown values fall back to `logicart` with a subtle notice. |
 | `lang` | `ar`, `en` | `ar` | Language & direction (`rtl` for `ar`, `ltr` for `en`). |
 
 ## Gateway Contract

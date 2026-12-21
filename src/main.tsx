@@ -1,15 +1,14 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
-// Locally bundled Brand Book v2.0 fonts (zero external CDNs)
+// Locally bundled Typography Upgrade fonts (zero external CDNs)
 import "@fontsource/cairo/arabic-700.css";
-import "@fontsource/tajawal/arabic-400.css";
-import "@fontsource/tajawal/arabic-500.css";
-import "@fontsource/tajawal/arabic-700.css";
+import "@fontsource/ibm-plex-sans-arabic/arabic-400.css";
+import "@fontsource/ibm-plex-sans-arabic/arabic-500.css";
+import "@fontsource/ibm-plex-sans-arabic/arabic-600.css";
 import "@fontsource/space-grotesk/latin-600.css";
 import "@fontsource/plus-jakarta-sans/latin-400.css";
 import "@fontsource/plus-jakarta-sans/latin-500.css";
-import "@fontsource/plus-jakarta-sans/latin-600.css";
 
 import App from "./App";
 import "./styles.css";

@@ -16,20 +16,17 @@ import {
   loadSessionMessages,
   loadSessionsIndex,
   loadStoredMode,
-  loadStoredTheme,
   parseUrlParams,
   resolveAppId,
   saveSessionMessages,
   saveSessionsIndex,
   saveStoredMode,
-  saveStoredTheme,
   sendChatRequest,
   trimMessages,
   type BrandMode,
   type ChatErrorState,
   type ChatMessage,
   type ChatSessionMeta,
-  type Theme,
 } from "./utils/chat";
 
 function initWorkspaceState(initialAppId: string, defaultTitle: string, isExplicitApp: boolean) {
@@ -38,7 +35,6 @@ function initWorkspaceState(initialAppId: string, defaultTitle: string, isExplic
   let activeSession: ChatSessionMeta;
 
   if (isExplicitApp) {
-    // Dedicated initial session for ?app=lulu|sakina|hasem|default
     const matching = existing.find((s) => s.appId === initialAppId);
     if (matching) {
       activeSession = matching;
@@ -80,10 +76,9 @@ export function App() {
   const [sessions, setSessions] = useState<ChatSessionMeta[]>(initialData.sessions);
   const [activeSessionId, setActiveSessionId] = useState<string>(initialData.activeSessionId);
   const [messages, setMessages] = useState<ChatMessage[]>(initialData.messages);
-  const [theme, setTheme] = useState<Theme>(() => loadStoredTheme(urlParams.theme));
   const [mode, setMode] = useState<BrandMode>(() => loadStoredMode());
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
-    typeof window !== "undefined" ? window.innerWidth > 780 : false
+    typeof window !== "undefined" ? window.innerWidth > 820 : false
   );
 
   const [draft, setDraft] = useState("");
@@ -98,27 +93,20 @@ export function App() {
   const activeAppId = resolveAppId(activeSession?.appId ?? initialAppId);
   const activeAppConfig = APP_CONFIG[activeAppId];
 
-  // Sync root attributes for theme, brand mode, language, direction, and meta theme-color
+  // Reliably sync Logic/Art mode, language, and direction on <html>
   useEffect(() => {
     const root = document.documentElement;
     root.lang = urlParams.lang;
     root.dir = urlParams.lang === "en" ? "ltr" : "rtl";
-    root.setAttribute("data-theme", theme);
-    root.setAttribute("data-mode", mode);
-    saveStoredTheme(theme);
+    root.dataset.mode = mode;
     saveStoredMode(mode);
-
-    const metaTheme = document.querySelector('meta[name="theme-color"]');
-    if (metaTheme) {
-      metaTheme.setAttribute("content", theme === "dark" ? "#0B0F14" : "#F4F6FA");
-    }
-  }, [theme, mode, urlParams.lang]);
+  }, [mode, urlParams.lang]);
 
   useEffect(() => {
     document.title =
       activeAppId === "logicart"
-        ? "LogicArt AI"
-        : `${activeAppConfig.name} · LogicArt AI`;
+        ? "رفيق Rafeeq — LogicArt"
+        : `${activeAppConfig.name} · رفيق Rafeeq`;
   }, [activeAppConfig.name, activeAppId]);
 
   useEffect(() => {
@@ -134,7 +122,7 @@ export function App() {
   };
 
   const closeOnMobile = () => {
-    if (typeof window !== "undefined" && window.innerWidth <= 780) {
+    if (typeof window !== "undefined" && window.innerWidth <= 820) {
       setSidebarOpen(false);
     }
   };
@@ -206,8 +194,8 @@ export function App() {
     }
   };
 
-  const handleSend = () => {
-    const content = draft.trim();
+  const sendMessageText = (rawText: string) => {
+    const content = rawText.trim();
     if (!content || loading) return;
 
     const userMessage: ChatMessage = {
@@ -221,7 +209,6 @@ export function App() {
     saveSessionMessages(activeSessionId, nextMessages);
     setDraft("");
 
-    // Auto-title empty session from first user message
     const now = Date.now();
     const shouldRetitle = messages.length === 0;
     const updatedSessions = sessions.map((s) => {
@@ -236,6 +223,8 @@ export function App() {
 
     void dispatchRequest(activeSessionId, activeAppId, nextMessages);
   };
+
+  const handleSend = () => sendMessageText(draft);
 
   const handleRetry = () => {
     if (loading) return;
@@ -318,8 +307,16 @@ export function App() {
     deleteSessionMessages(activeSessionId);
   };
 
+  const handleToggleMode = (nextMode: BrandMode) => {
+    setMode(nextMode);
+    document.documentElement.dataset.mode = nextMode;
+    saveStoredMode(nextMode);
+  };
+
   return (
     <div className="workspace">
+      <div className="ambient-mesh" aria-hidden="true" />
+
       <Sidebar
         open={sidebarOpen}
         sessions={sessions}
@@ -336,13 +333,11 @@ export function App() {
       <div className="chat-main-shell">
         <ChatHeader
           appName={activeAppConfig.name}
-          theme={theme}
           mode={mode}
           copy={copy}
           sidebarOpen={sidebarOpen}
           onToggleSidebar={() => setSidebarOpen((v) => !v)}
-          onToggleMode={setMode}
-          onToggleTheme={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
+          onToggleMode={handleToggleMode}
         />
 
         {!isOnline && (
@@ -368,11 +363,15 @@ export function App() {
         )}
 
         <MessageList
+          appName={activeAppConfig.name}
           welcome={activeAppConfig.welcome}
+          suggestions={activeAppConfig.suggestions ?? []}
+          mode={mode}
           messages={messages}
           loading={loading}
           copy={copy}
           onRegenerate={handleRegenerate}
+          onQuickPrompt={sendMessageText}
         />
 
         <Composer

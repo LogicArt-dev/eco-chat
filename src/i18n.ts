@@ -4,7 +4,9 @@ export const LOGICART_GATEWAY_ERROR_AR =
   "تعذّر إتمام الطلب. البيانات سليمة، والمشكلة من جهتنا — جرّب مرة أخرى بعد دقيقة.";
 
 export type UiCopy = {
+  brandName: string;
   tagline: string;
+  welcomeGreeting: string;
   unknownAppNotice: (requestedApp: string) => string;
   newChat: string;
   chatsHeading: string;
@@ -15,15 +17,14 @@ export type UiCopy = {
   closeSidebar: string;
   renameChat: string;
   deleteChat: string;
-  confirmDelete: string;
   save: string;
   cancel: string;
   clearChat: string;
-  switchToLight: string;
-  switchToDark: string;
   modeLogic: string;
   modeArt: string;
   modeToggleLabel: string;
+  modeBadgeLogic: string;
+  modeBadgeArt: string;
   composerPlaceholder: string;
   composerLabel: string;
   composerHint: string;
@@ -41,9 +42,6 @@ export type UiCopy = {
   typing: string;
   messageListLabel: string;
   gatewayError: string;
-  networkError: string;
-  timeoutError: string;
-  invalidResponseError: string;
   offlineBanner: string;
   installApp: string;
   installIOS: string;
@@ -51,13 +49,16 @@ export type UiCopy = {
   installIOSStep1: string;
   installIOSStep2: string;
   untitledChat: string;
+  quickPromptsLabel: string;
 };
 
 const COPY: Record<Lang, UiCopy> = {
   ar: {
-    tagline: "نبرهن، لا نعد.",
+    brandName: "رفيق Rafeeq",
+    tagline: "LogicArt — هندسة الفن.. وإبداع التكنولوجيا",
+    welcomeGreeting: "أهلاً بك مع رفيق",
     unknownAppNotice: (requestedApp) =>
-      `التطبيق «${requestedApp}» غير معروف، تم التحويل إلى LogicArt AI.`,
+      `التطبيق «${requestedApp}» غير معروف، تم التحويل إلى رفيق Rafeeq.`,
     newChat: "محادثة جديدة",
     chatsHeading: "المحادثات",
     searchPlaceholder: "ابحث في المحادثات...",
@@ -67,16 +68,15 @@ const COPY: Record<Lang, UiCopy> = {
     closeSidebar: "إغلاق قائمة المحادثات",
     renameChat: "إعادة تسمية",
     deleteChat: "حذف",
-    confirmDelete: "تأكيد الحذف؟",
     save: "حفظ",
     cancel: "إلغاء",
     clearChat: "مسح المحادثة",
-    switchToLight: "الوضع الفاتح",
-    switchToDark: "الوضع الداكن",
-    modeLogic: "Logic",
-    modeArt: "Art",
-    modeToggleLabel: "تبديل النمط بين Logic و Art",
-    composerPlaceholder: "اكتب رسالتك هنا...",
+    modeLogic: "وضع Logic",
+    modeArt: "وضع Art",
+    modeToggleLabel: "تبديل النمط بين وضع Logic ووضع Art",
+    modeBadgeLogic: "Logic · دقة ومنطق",
+    modeBadgeArt: "Art · إبداع وابتكار",
+    composerPlaceholder: "اكتب رسالتك إلى رفيق...",
     composerLabel: "رسالتك",
     composerHint: "Enter للإرسال · Shift+Enter لسطر جديد",
     send: "إرسال",
@@ -90,24 +90,24 @@ const COPY: Record<Lang, UiCopy> = {
     copyCode: "نسخ الكود",
     copied: "تم النسخ",
     regenerate: "إعادة التوليد",
-    typing: "جاري كتابة الرد...",
+    typing: "رفيق يكتب...",
     messageListLabel: "سجل المحادثة",
     gatewayError: LOGICART_GATEWAY_ERROR_AR,
-    networkError: LOGICART_GATEWAY_ERROR_AR,
-    timeoutError: LOGICART_GATEWAY_ERROR_AR,
-    invalidResponseError: LOGICART_GATEWAY_ERROR_AR,
-    offlineBanner: "وضع عدم الاتصال — يتم عرض البيانات المحفوظة محلياً.",
+    offlineBanner: "وضع عدم الاتصال — يتم عرض المحادثات المحفوظة محلياً.",
     installApp: "تثبيت التطبيق",
     installIOS: "تثبيت على iOS",
-    installIOSTitle: "تثبيت LogicArt AI على iPhone / iPad",
+    installIOSTitle: "تثبيت رفيق Rafeeq على iPhone / iPad",
     installIOSStep1: "1. اضغط على زر المشاركة في شريط Safari.",
     installIOSStep2: "2. اختر «إضافة إلى الشاشة الرئيسية».",
     untitledChat: "محادثة جديدة",
+    quickPromptsLabel: "اقتراحات سريعة",
   },
   en: {
-    tagline: "We prove, we don't promise.",
+    brandName: "رفيق Rafeeq",
+    tagline: "LogicArt — Engineering Art & Tech Innovation",
+    welcomeGreeting: "Welcome to Rafeeq",
     unknownAppNotice: (requestedApp) =>
-      `Unknown app "${requestedApp}". Switched to LogicArt AI.`,
+      `Unknown app "${requestedApp}". Switched to رفيق Rafeeq.`,
     newChat: "New chat",
     chatsHeading: "Conversations",
     searchPlaceholder: "Search chats...",
@@ -117,16 +117,15 @@ const COPY: Record<Lang, UiCopy> = {
     closeSidebar: "Close conversations menu",
     renameChat: "Rename",
     deleteChat: "Delete",
-    confirmDelete: "Delete?",
     save: "Save",
     cancel: "Cancel",
     clearChat: "Clear chat",
-    switchToLight: "Light theme",
-    switchToDark: "Dark theme",
     modeLogic: "Logic",
     modeArt: "Art",
     modeToggleLabel: "Switch between Logic and Art mode",
-    composerPlaceholder: "Type your message...",
+    modeBadgeLogic: "Logic · Clarity & Code",
+    modeBadgeArt: "Art · Creative Flow",
+    composerPlaceholder: "Message Rafeeq...",
     composerLabel: "Your message",
     composerHint: "Enter to send · Shift+Enter for new line",
     send: "Send",
@@ -140,19 +139,17 @@ const COPY: Record<Lang, UiCopy> = {
     copyCode: "Copy code",
     copied: "Copied",
     regenerate: "Regenerate",
-    typing: "Writing reply...",
+    typing: "Rafeeq is typing...",
     messageListLabel: "Chat messages",
     gatewayError: LOGICART_GATEWAY_ERROR_AR,
-    networkError: LOGICART_GATEWAY_ERROR_AR,
-    timeoutError: LOGICART_GATEWAY_ERROR_AR,
-    invalidResponseError: LOGICART_GATEWAY_ERROR_AR,
     offlineBanner: "Offline mode — showing locally cached conversations.",
     installApp: "Install app",
     installIOS: "Install on iOS",
-    installIOSTitle: "Install LogicArt AI on iPhone / iPad",
+    installIOSTitle: "Install Rafeeq on iPhone / iPad",
     installIOSStep1: "1. Tap the Share button in Safari.",
     installIOSStep2: "2. Select Add to Home Screen.",
     untitledChat: "New chat",
+    quickPromptsLabel: "Quick suggestions",
   },
 };
 

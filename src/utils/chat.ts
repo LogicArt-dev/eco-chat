@@ -7,11 +7,9 @@ import {
   MAX_STORED_MESSAGES,
   MODE_STORAGE_KEY,
   REQUEST_TIMEOUT_MS,
-  THEME_STORAGE_KEY,
 } from "../config";
 import type { Lang } from "../i18n";
 
-export type Theme = "dark" | "light";
 export type BrandMode = "logic" | "art";
 export type ChatRole = "user" | "assistant";
 
@@ -60,7 +58,6 @@ export interface ParsedUrlParams {
   appStatus: "defaulted" | "valid" | "unknown";
   requestedAppId: string | null;
   appId: string;
-  theme: Theme | null;
   lang: Lang;
 }
 
@@ -98,10 +95,6 @@ export function parseUrlParams(search: string): ParsedUrlParams {
     appId = DEFAULT_APP_ID;
   }
 
-  const rawTheme = (params.get("theme") ?? "").trim().toLowerCase();
-  const theme: Theme | null =
-    rawTheme === "light" ? "light" : rawTheme === "dark" ? "dark" : null;
-
   const rawLang = (params.get("lang") ?? "").trim().toLowerCase();
   const lang: Lang = rawLang === "en" ? "en" : "ar";
 
@@ -109,7 +102,6 @@ export function parseUrlParams(search: string): ParsedUrlParams {
     appStatus,
     requestedAppId,
     appId,
-    theme,
     lang,
   };
 }
@@ -274,23 +266,6 @@ export function saveStoredMode(mode: BrandMode): void {
   }
 }
 
-export function loadStoredTheme(urlTheme: Theme | null): Theme {
-  if (urlTheme) return urlTheme;
-  try {
-    return window.localStorage.getItem(THEME_STORAGE_KEY) === "light" ? "light" : "dark";
-  } catch {
-    return "dark";
-  }
-}
-
-export function saveStoredTheme(theme: Theme): void {
-  try {
-    window.localStorage.setItem(THEME_STORAGE_KEY, theme);
-  } catch {
-    // Ignore storage errors
-  }
-}
-
 export function buildGatewayPayload(
   appId: string,
   messages: readonly ChatMessage[]
@@ -338,7 +313,6 @@ export function parseGatewayErrorPayload(
     }
   }
 
-  // Always present the respectful LogicArt voice error message to users
   return details ? { message: fallbackMessage, details } : { message: fallbackMessage };
 }
 
