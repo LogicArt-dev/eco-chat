@@ -6,6 +6,9 @@ on:
       - main
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -48,20 +51,41 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
+      - name: Prepare rafeeq.apk asset
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk rafeeq.apk
+
       - name: Upload debug APK artifact
         id: upload_apk
         uses: actions/upload-artifact@v4
         with:
-          name: app-debug
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: rafeeq-apk
+          path: rafeeq.apk
           retention-days: 30
+
+      - name: Publish GitHub Release (apk-latest) with rafeeq.apk
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="apk-latest"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" rafeeq.apk --clobber
+            gh release edit "$TAG" \
+              --title "رفيق Rafeeq — Android Debug APK (Latest)" \
+              --notes "Automated debug APK build from commit ${{ github.sha }}." \
+              --latest
+          else
+            gh release create "$TAG" rafeeq.apk \
+              --title "رفيق Rafeeq — Android Debug APK (Latest)" \
+              --notes "Automated debug APK build from commit ${{ github.sha }}." \
+              --latest
+          fi
 
       - name: Attach APK download link to run summary
         run: |
-          echo "## LogicArt AI — Android Debug APK" >> "$GITHUB_STEP_SUMMARY"
+          echo "## رفيق Rafeeq — Android Debug APK" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "Build succeeded without signing secrets." >> "$GITHUB_STEP_SUMMARY"
+          echo "Build succeeded and published to release \`apk-latest\`." >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "- **Artifact**: \`app-debug.apk\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- **Download URL**: ${{ steps.upload_apk.outputs.artifact-url }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Latest Download**: https://github.com/${{ github.repository }}/releases/latest/download/rafeeq.apk" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Artifact**: \`rafeeq.apk\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Run page**: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}" >> "$GITHUB_STEP_SUMMARY"

@@ -7,6 +7,7 @@ const APP_SHELL = [
   "/manifest.webmanifest",
   "/logo.png",
   "/logo.svg",
+  "/bot-avatar.png",
   "/bot-avatar.svg",
 ];
 

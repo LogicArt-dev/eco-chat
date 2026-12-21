@@ -1,8 +1,8 @@
 import type { CapacitorConfig } from "@capacitor/cli";
 
 const config: CapacitorConfig = {
-  appId: "com.logicart.ai",
-  appName: "LogicArt AI",
+  appId: "com.logicart.rafeeq",
+  appName: "رفيق Rafeeq",
   webDir: "dist",
   server: {
     androidScheme: "https",
