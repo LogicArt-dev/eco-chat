@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { APP_CONFIG } from "./appConfig";
+import {
+  APP_CONFIG,
+  DEFAULT_APP_ID,
+  FALLBACK_APP_ID,
+  loadAppsRegistry,
+  type AppsRegistry,
+} from "./appConfig";
 import { AboutModal } from "./components/AboutModal";
 import { ChatHeader } from "./components/ChatHeader";
 import { Composer } from "./components/Composer";
@@ -30,7 +36,12 @@ import {
   type ChatSessionMeta,
 } from "./utils/chat";
 
-function initWorkspaceState(initialAppId: string, defaultTitle: string, isExplicitApp: boolean) {
+function initWorkspaceState(
+  initialAppId: string,
+  defaultTitle: string,
+  isExplicitApp: boolean,
+  registry: AppsRegistry
+) {
   const existing = loadSessionsIndex();
   let sessions = existing.slice();
   let activeSession: ChatSessionMeta;
@@ -42,7 +53,10 @@ function initWorkspaceState(initialAppId: string, defaultTitle: string, isExplic
     } else {
       activeSession = createSessionMeta(
         initialAppId,
-        `${APP_CONFIG[initialAppId]?.name ?? defaultTitle}`
+        `${registry[initialAppId]?.name ?? defaultTitle}`,
+        Date.now(),
+        undefined,
+        registry
       );
       sessions = [activeSession, ...sessions];
       saveSessionsIndex(sessions);
@@ -50,7 +64,7 @@ function initWorkspaceState(initialAppId: string, defaultTitle: string, isExplic
   } else if (existing.length > 0) {
     activeSession = existing[0];
   } else {
-    activeSession = createSessionMeta(initialAppId, defaultTitle);
+    activeSession = createSessionMeta(initialAppId, defaultTitle, Date.now(), undefined, registry);
     sessions = [activeSession];
     saveSessionsIndex(sessions);
   }
@@ -63,15 +77,29 @@ function initWorkspaceState(initialAppId: string, defaultTitle: string, isExplic
 }
 
 export function App() {
-  const urlParams = useMemo(() => parseUrlParams(window.location.search), []);
+  const [registry, setRegistry] = useState<AppsRegistry>(APP_CONFIG);
+  const [registryLoaded, setRegistryLoaded] = useState(false);
+
+  const urlParams = useMemo(
+    () => parseUrlParams(window.location.search, registry),
+    [registry]
+  );
   const copy = useMemo(() => getCopy(urlParams.lang), [urlParams.lang]);
-  const initialAppId = resolveAppId(urlParams.appId);
-  const isExplicitApp = urlParams.appStatus === "valid";
+  const initialAppId = urlParams.appId;
+  const isExplicitApp = urlParams.appStatus === "valid" || urlParams.appStatus === "unknown";
+  const isEmbed = urlParams.embed;
   const isOnline = useOnlineStatus();
 
   const initialData = useMemo(
-    () => initWorkspaceState(initialAppId, copy.untitledChat, isExplicitApp),
-    [initialAppId, copy.untitledChat, isExplicitApp]
+    () =>
+      initWorkspaceState(
+        initialAppId,
+        copy.untitledChat,
+        isExplicitApp || isEmbed,
+        APP_CONFIG
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
   );
 
   const [sessions, setSessions] = useState<ChatSessionMeta[]>(initialData.sessions);
@@ -79,7 +107,7 @@ export function App() {
   const [messages, setMessages] = useState<ChatMessage[]>(initialData.messages);
   const [mode, setMode] = useState<BrandMode>(() => loadStoredMode());
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
-    typeof window !== "undefined" ? window.innerWidth > 820 : false
+    !isEmbed && typeof window !== "undefined" ? window.innerWidth > 820 : false
   );
 
   const [draft, setDraft] = useState("");
@@ -91,10 +119,54 @@ export function App() {
   const abortRef = useRef<AbortController | null>(null);
   const lastAttemptRef = useRef<ChatMessage[] | null>(null);
 
+  // Runtime fetch /apps.json once and merge with built-in defaults
+  useEffect(() => {
+    let active = true;
+    void loadAppsRegistry().then((merged) => {
+      if (!active) return;
+      setRegistry(merged);
+      setRegistryLoaded(true);
+
+      const resolved = parseUrlParams(window.location.search, merged);
+      if (resolved.requestedAppId && (resolved.appStatus === "valid" || resolved.appStatus === "unknown")) {
+        const targetAppId =
+          resolved.appStatus === "valid" ? resolved.requestedAppId : FALLBACK_APP_ID;
+        const stored = loadSessionsIndex();
+        const existingMatch = stored.find((s) => s.appId === targetAppId);
+        if (existingMatch) {
+          setSessions(stored);
+          setActiveSessionId(existingMatch.id);
+          setMessages(loadSessionMessages(existingMatch.id));
+        } else {
+          const created = createSessionMeta(
+            targetAppId,
+            merged[targetAppId]?.name ?? copy.untitledChat,
+            Date.now(),
+            undefined,
+            merged
+          );
+          const next = [created, ...stored];
+          saveSessionsIndex(next);
+          setSessions(next);
+          setActiveSessionId(created.id);
+          setMessages([]);
+        }
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [copy.untitledChat]);
+
   const activeSession =
     sessions.find((s) => s.id === activeSessionId) ?? sessions[0] ?? null;
-  const activeAppId = resolveAppId(activeSession?.appId ?? initialAppId);
-  const activeAppConfig = APP_CONFIG[activeAppId];
+  const fallbackTarget =
+    urlParams.appStatus === "unknown" ? FALLBACK_APP_ID : DEFAULT_APP_ID;
+  const activeAppId =
+    urlParams.appStatus === "unknown" && isExplicitApp
+      ? FALLBACK_APP_ID
+      : resolveAppId(activeSession?.appId ?? initialAppId, registry, fallbackTarget);
+  const activeAppConfig = registry[activeAppId] ?? registry[FALLBACK_APP_ID] ?? APP_CONFIG[DEFAULT_APP_ID];
 
   // Reliably sync Logic/Art mode, language, and direction on <html>
   useEffect(() => {
@@ -153,6 +225,7 @@ export function App() {
     const result = await sendChatRequest(targetAppId, historyToSend, {
       signal: controller.signal,
       errorCopy: copy.gatewayError,
+      registry,
     });
 
     if (abortRef.current !== controller) {
@@ -273,7 +346,7 @@ export function App() {
     cancelInFlight();
     setError(null);
     setDraft("");
-    const newSession = createSessionMeta(activeAppId, copy.untitledChat);
+    const newSession = createSessionMeta(activeAppId, copy.untitledChat, Date.now(), undefined, registry);
     persistSessions([newSession, ...sessions]);
     setActiveSessionId(newSession.id);
     setMessages([]);
@@ -303,7 +376,7 @@ export function App() {
     deleteSessionMessages(sessionId);
     const remaining = sessions.filter((s) => s.id !== sessionId);
     if (remaining.length === 0) {
-      const fresh = createSessionMeta(activeAppId, copy.untitledChat);
+      const fresh = createSessionMeta(activeAppId, copy.untitledChat, Date.now(), undefined, registry);
       persistSessions([fresh]);
       setActiveSessionId(fresh.id);
       setMessages([]);
@@ -336,25 +409,28 @@ export function App() {
   };
 
   return (
-    <div className="workspace">
+    <div className={`workspace ${isEmbed ? "workspace-embed" : ""}`}>
       <div className="ambient-mesh" aria-hidden="true" />
 
-      <Sidebar
-        open={sidebarOpen}
-        sessions={sessions}
-        activeSessionId={activeSessionId}
-        copy={copy}
-        onClose={() => setSidebarOpen(false)}
-        onNewChat={handleNewChat}
-        onSelectSession={handleSelectSession}
-        onRenameSession={handleRenameSession}
-        onDeleteSession={handleDeleteSession}
-        onClearCurrent={handleClearCurrent}
-        onOpenAbout={() => {
-          closeOnMobile();
-          setAboutOpen(true);
-        }}
-      />
+      {!isEmbed && (
+        <Sidebar
+          open={sidebarOpen}
+          sessions={sessions}
+          activeSessionId={activeSessionId}
+          registry={registry}
+          copy={copy}
+          onClose={() => setSidebarOpen(false)}
+          onNewChat={handleNewChat}
+          onSelectSession={handleSelectSession}
+          onRenameSession={handleRenameSession}
+          onDeleteSession={handleDeleteSession}
+          onClearCurrent={handleClearCurrent}
+          onOpenAbout={() => {
+            closeOnMobile();
+            setAboutOpen(true);
+          }}
+        />
+      )}
 
       <div className="chat-main-shell">
         <ChatHeader
@@ -362,6 +438,7 @@ export function App() {
           mode={mode}
           copy={copy}
           sidebarOpen={sidebarOpen}
+          hideSidebarToggle={isEmbed}
           onToggleSidebar={() => setSidebarOpen((v) => !v)}
           onToggleMode={handleToggleMode}
         />
@@ -372,7 +449,7 @@ export function App() {
           </div>
         )}
 
-        {urlParams.appStatus === "unknown" && urlParams.requestedAppId && (
+        {registryLoaded && urlParams.appStatus === "unknown" && urlParams.requestedAppId && (
           <div className="app-notice" role="status">
             {copy.unknownAppNotice(urlParams.requestedAppId)}
           </div>

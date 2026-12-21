@@ -71,6 +71,22 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
+  // Runtime app registry: network-first so new host apps appear immediately
+  if (url.pathname === "/apps.json") {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response && response.ok) {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+          }
+          return response;
+        })
+        .catch(() => caches.match(request))
+    );
+    return;
+  }
+
   // App shell static assets: stale-while-revalidate
   event.respondWith(
     caches.match(request).then((cached) => {

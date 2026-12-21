@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { APP_CONFIG } from "../appConfig";
+import { APP_CONFIG, type AppsRegistry } from "../appConfig";
 import { usePWAInstall } from "../hooks/usePWAInstall";
 import type { UiCopy } from "../i18n";
 import { filterSessions, type ChatSessionMeta } from "../utils/chat";
@@ -9,6 +9,7 @@ interface SidebarProps {
   open: boolean;
   sessions: ChatSessionMeta[];
   activeSessionId: string;
+  registry?: AppsRegistry;
   copy: UiCopy;
   onClose: () => void;
   onNewChat: () => void;
@@ -23,6 +24,7 @@ export function Sidebar({
   open,
   sessions,
   activeSessionId,
+  registry = APP_CONFIG,
   copy,
   onClose,
   onNewChat,
@@ -156,7 +158,7 @@ export function Sidebar({
               {visibleSessions.map((session) => {
                 const isActive = session.id === activeSessionId;
                 const isEditing = editingId === session.id;
-                const appLabel = APP_CONFIG[session.appId]?.name ?? session.appId;
+                const appLabel = registry[session.appId]?.name ?? session.appId;
 
                 return (
                   <li

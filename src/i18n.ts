@@ -62,7 +62,7 @@ const COPY: Record<Lang, UiCopy> = {
     tagline: "LogicArt — هندسة الفن.. وإبداع التكنولوجيا",
     welcomeGreeting: "أهلاً بك مع رفيق",
     unknownAppNotice: (requestedApp) =>
-      `التطبيق «${requestedApp}» غير معروف، تم التحويل إلى رفيق Rafeeq.`,
+      `التطبيق «${requestedApp}» غير مسجّل، تم التحويل إلى المساعد الافتراضي.`,
     newChat: "محادثة جديدة",
     chatsHeading: "المحادثات",
     searchPlaceholder: "ابحث في المحادثات...",
@@ -115,7 +115,7 @@ const COPY: Record<Lang, UiCopy> = {
     tagline: "LogicArt — Engineering Art & Tech Innovation",
     welcomeGreeting: "Welcome to Rafeeq",
     unknownAppNotice: (requestedApp) =>
-      `Unknown app "${requestedApp}". Switched to رفيق Rafeeq.`,
+      `Unknown app "${requestedApp}". Switched to the default assistant.`,
     newChat: "New chat",
     chatsHeading: "Conversations",
     searchPlaceholder: "Search chats...",

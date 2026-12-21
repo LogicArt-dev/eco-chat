@@ -1,4 +1,9 @@
-import { APP_CONFIG, DEFAULT_APP_ID } from "../appConfig";
+import {
+  APP_CONFIG,
+  DEFAULT_APP_ID,
+  FALLBACK_APP_ID,
+  type AppsRegistry,
+} from "../appConfig";
 import {
   CHATS_INDEX_KEY,
   CHAT_SESSION_PREFIX,
@@ -59,21 +64,29 @@ export interface ParsedUrlParams {
   requestedAppId: string | null;
   appId: string;
   lang: Lang;
+  embed: boolean;
 }
 
-export function isKnownAppId(value: string): boolean {
-  return Object.prototype.hasOwnProperty.call(APP_CONFIG, value);
+export function isKnownAppId(value: string, registry: AppsRegistry = APP_CONFIG): boolean {
+  return Object.prototype.hasOwnProperty.call(registry, value);
 }
 
-export function resolveAppId(appId: string | null | undefined): string {
+export function resolveAppId(
+  appId: string | null | undefined,
+  registry: AppsRegistry = APP_CONFIG,
+  fallbackId = DEFAULT_APP_ID
+): string {
   const trimmed = (appId ?? "").trim();
-  if (trimmed && isKnownAppId(trimmed)) {
+  if (trimmed && isKnownAppId(trimmed, registry)) {
     return trimmed;
   }
-  return DEFAULT_APP_ID;
+  return isKnownAppId(fallbackId, registry) ? fallbackId : DEFAULT_APP_ID;
 }
 
-export function parseUrlParams(search: string): ParsedUrlParams {
+export function parseUrlParams(
+  search: string,
+  registry: AppsRegistry = APP_CONFIG
+): ParsedUrlParams {
   const params = new URLSearchParams(search);
   const rawApp = params.get("app");
   const trimmedApp = rawApp ? rawApp.trim() : "";
@@ -85,24 +98,26 @@ export function parseUrlParams(search: string): ParsedUrlParams {
   if (!trimmedApp) {
     appStatus = "defaulted";
     appId = DEFAULT_APP_ID;
-  } else if (isKnownAppId(trimmedApp)) {
+  } else if (isKnownAppId(trimmedApp, registry)) {
     appStatus = "valid";
     requestedAppId = trimmedApp;
     appId = trimmedApp;
   } else {
     appStatus = "unknown";
     requestedAppId = trimmedApp;
-    appId = DEFAULT_APP_ID;
+    appId = isKnownAppId(FALLBACK_APP_ID, registry) ? FALLBACK_APP_ID : DEFAULT_APP_ID;
   }
 
   const rawLang = (params.get("lang") ?? "").trim().toLowerCase();
   const lang: Lang = rawLang === "en" ? "en" : "ar";
+  const embed = (params.get("embed") ?? "").trim() === "1";
 
   return {
     appStatus,
     requestedAppId,
     appId,
     lang,
+    embed,
   };
 }
 
@@ -133,11 +148,12 @@ export function createSessionMeta(
   appId: string,
   title: string,
   now = Date.now(),
-  id = createId()
+  id = createId(),
+  registry: AppsRegistry = APP_CONFIG
 ): ChatSessionMeta {
   return {
     id,
-    appId: resolveAppId(appId),
+    appId: resolveAppId(appId, registry),
     title: title.trim() || "محادثة جديدة",
     createdAt: now,
     updatedAt: now,
@@ -154,9 +170,17 @@ export function parseSessionsIndex(raw: string | null): ChatSessionMeta[] {
       if (!item || typeof item !== "object") continue;
       const r = item as Record<string, unknown>;
       if (typeof r.id !== "string" || !r.id) continue;
+      const rawAppId = typeof r.appId === "string" ? r.appId.trim() : "";
+      const safeStoredAppId =
+        rawAppId &&
+        rawAppId !== "__proto__" &&
+        rawAppId !== "constructor" &&
+        rawAppId !== "prototype"
+          ? rawAppId
+          : DEFAULT_APP_ID;
       valid.push({
         id: r.id,
-        appId: resolveAppId(typeof r.appId === "string" ? r.appId : DEFAULT_APP_ID),
+        appId: safeStoredAppId,
         title: typeof r.title === "string" && r.title.trim() ? r.title.trim() : "محادثة جديدة",
         createdAt: typeof r.createdAt === "number" && Number.isFinite(r.createdAt) ? r.createdAt : 0,
         updatedAt: typeof r.updatedAt === "number" && Number.isFinite(r.updatedAt) ? r.updatedAt : 0,
@@ -268,10 +292,11 @@ export function saveStoredMode(mode: BrandMode): void {
 
 export function buildGatewayPayload(
   appId: string,
-  messages: readonly ChatMessage[]
+  messages: readonly ChatMessage[],
+  registry: AppsRegistry = APP_CONFIG
 ): GatewayRequestBody {
-  const safeAppId = resolveAppId(appId);
-  const config = APP_CONFIG[safeAppId];
+  const safeAppId = resolveAppId(appId, registry, FALLBACK_APP_ID);
+  const config = registry[safeAppId] ?? APP_CONFIG[DEFAULT_APP_ID];
   const recent = trimMessages(messages, MAX_CONTEXT_MESSAGES).map((m) => ({
     role: m.role,
     content: m.content,
@@ -338,6 +363,7 @@ export async function sendChatRequest(
   options: {
     signal?: AbortSignal;
     errorCopy: string;
+    registry?: AppsRegistry;
   }
 ): Promise<
   | { ok: true; data: GatewaySuccessResponse }
@@ -359,7 +385,7 @@ export async function sendChatRequest(
   }, REQUEST_TIMEOUT_MS);
 
   try {
-    const payload = buildGatewayPayload(appId, messages);
+    const payload = buildGatewayPayload(appId, messages, options.registry ?? APP_CONFIG);
     const response = await fetch(`${GATEWAY_URL}/chat`, {
       method: "POST",
       headers: {

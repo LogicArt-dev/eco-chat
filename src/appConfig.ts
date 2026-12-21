@@ -6,13 +6,21 @@ export type AppConfig = {
   suggestions?: string[];
 };
 
+export type RemoteAppEntry = AppConfig & {
+  id: string;
+};
+
+export type AppsRegistry = Record<string, AppConfig>;
+
 export const BRAND_SUBTITLE = "LogicArt — هندسة الفن.. وإبداع التكنولوجيا";
 
+const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 /**
- * Extensible registry of apps supported by رفيق Rafeeq / eco-chat.
- * Add new entries here to onboard additional apps without touching UI code.
+ * Built-in defaults merged with runtime /apps.json on load.
+ * New host apps (50+) can be added directly in public/apps.json without rebuilding.
  */
-export const APP_CONFIG: Record<string, AppConfig> = {
+export const APP_CONFIG: AppsRegistry = {
   logicart: {
     name: "رفيق Rafeeq",
     welcome: "أهلاً بك! أنا رفيق، المساعد الرسمي لشركة LogicArt. كيف أساعدك اليوم؟",
@@ -76,4 +84,118 @@ export const APP_CONFIG: Record<string, AppConfig> = {
 };
 
 export const DEFAULT_APP_ID = "logicart";
+export const FALLBACK_APP_ID = "default";
 export const DEFAULT_ACCENT = "#00E5FF";
+
+function isSafeAppId(id: string): boolean {
+  return Boolean(id) && !UNSAFE_KEYS.has(id);
+}
+
+function normalizeAppEntry(raw: unknown, existing?: AppConfig): AppConfig | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const name = typeof r.name === "string" && r.name.trim() ? r.name.trim() : existing?.name;
+  const welcome =
+    typeof r.welcome === "string" && r.welcome.trim() ? r.welcome.trim() : existing?.welcome;
+  const systemPrompt =
+    typeof r.systemPrompt === "string" && r.systemPrompt.trim()
+      ? r.systemPrompt.trim()
+      : existing?.systemPrompt;
+
+  if (!name || !welcome || !systemPrompt) return null;
+
+  const accent =
+    typeof r.accent === "string" && r.accent.trim() ? r.accent.trim() : existing?.accent;
+  const suggestions = Array.isArray(r.suggestions)
+    ? r.suggestions.filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+    : existing?.suggestions;
+
+  return {
+    name,
+    welcome,
+    systemPrompt,
+    ...(accent ? { accent } : {}),
+    ...(suggestions && suggestions.length > 0 ? { suggestions } : {}),
+  };
+}
+
+/**
+ * Safely merges a parsed /apps.json payload (array or map) onto the built-in registry.
+ */
+export function mergeAppsRegistry(base: AppsRegistry, raw: unknown): AppsRegistry {
+  const merged: AppsRegistry = { ...base };
+
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (!item || typeof item !== "object") continue;
+      const r = item as Record<string, unknown>;
+      const id = typeof r.id === "string" ? r.id.trim() : "";
+      if (!isSafeAppId(id)) continue;
+      const existing = Object.prototype.hasOwnProperty.call(merged, id) ? merged[id] : undefined;
+      const normalized = normalizeAppEntry(r, existing);
+      if (normalized) {
+        merged[id] = normalized;
+      }
+    }
+    return merged;
+  }
+
+  if (raw && typeof raw === "object") {
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+      const id = key.trim();
+      if (!isSafeAppId(id)) continue;
+      const existing = Object.prototype.hasOwnProperty.call(merged, id) ? merged[id] : undefined;
+      const normalized = normalizeAppEntry(value, existing);
+      if (normalized) {
+        merged[id] = normalized;
+      }
+    }
+  }
+
+  return merged;
+}
+
+let cachedRegistry: AppsRegistry | null = null;
+let inflightRegistryPromise: Promise<AppsRegistry> | null = null;
+
+export function getCachedAppsRegistry(): AppsRegistry {
+  return cachedRegistry ?? APP_CONFIG;
+}
+
+export function resetAppsRegistryCache(): void {
+  cachedRegistry = null;
+  inflightRegistryPromise = null;
+}
+
+/**
+ * Fetches /apps.json at runtime once, merges with built-in defaults,
+ * and caches the result in memory. Falls back gracefully to APP_CONFIG on error.
+ */
+export async function loadAppsRegistry(url = "/apps.json"): Promise<AppsRegistry> {
+  if (cachedRegistry) {
+    return cachedRegistry;
+  }
+  if (inflightRegistryPromise) {
+    return inflightRegistryPromise;
+  }
+
+  inflightRegistryPromise = (async () => {
+    try {
+      const response = await fetch(url, { cache: "no-cache" });
+      if (!response.ok) {
+        cachedRegistry = { ...APP_CONFIG };
+        return cachedRegistry;
+      }
+      const parsed: unknown = await response.json();
+      cachedRegistry = mergeAppsRegistry(APP_CONFIG, parsed);
+      return cachedRegistry;
+    } catch {
+      cachedRegistry = { ...APP_CONFIG };
+      return cachedRegistry;
+    } finally {
+      inflightRegistryPromise = null;
+    }
+  })();
+
+  return inflightRegistryPromise;
+}

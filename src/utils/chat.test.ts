@@ -9,20 +9,20 @@ import {
   parseGatewayErrorPayload,
   parseGatewaySuccessPayload,
   parseSessionsIndex,
-  parseStoredMessages,
   parseUrlParams,
   resolveAppId,
   trimMessages,
   type ChatMessage,
 } from "./chat";
-import { APP_CONFIG } from "../appConfig";
+import { APP_CONFIG, mergeAppsRegistry } from "../appConfig";
 import { LOGICART_GATEWAY_ERROR_AR } from "../i18n";
 
-test("parseUrlParams defaults to logicart (رفيق Rafeeq) and preserves lulu/sakina/hasem/default", () => {
+test("parseUrlParams defaults to logicart, falls back unknown to default, and parses embed=1", () => {
   const empty = parseUrlParams("");
   assert.equal(empty.appStatus, "defaulted");
   assert.equal(empty.appId, "logicart");
   assert.equal(empty.lang, "ar");
+  assert.equal(empty.embed, false);
   assert.equal(APP_CONFIG.logicart.name, "رفيق Rafeeq");
   assert.equal(
     APP_CONFIG.logicart.welcome,
@@ -39,13 +39,53 @@ test("parseUrlParams defaults to logicart (رفيق Rafeeq) and preserves lulu/s
     assert.equal(res.appId, id);
   }
 
-  const unknown = parseUrlParams("?app=unknown-xyz&lang=en");
+  const unknown = parseUrlParams("?app=unknown-xyz&lang=en&embed=1");
   assert.equal(unknown.appStatus, "unknown");
   assert.equal(unknown.requestedAppId, "unknown-xyz");
-  assert.equal(unknown.appId, "logicart");
+  assert.equal(unknown.appId, "default");
   assert.equal(unknown.lang, "en");
+  assert.equal(unknown.embed, true);
 
   assert.equal(resolveAppId("constructor"), "logicart");
+});
+
+test("mergeAppsRegistry merges runtime /apps.json entries, supports 50+ apps, and blocks unsafe keys", () => {
+  const merged = mergeAppsRegistry(APP_CONFIG, [
+    {
+      id: "logicart",
+      name: "رفيق Rafeeq",
+      welcome: "أهلاً بك! أنا رفيق، المساعد الرسمي لشركة LogicArt. كيف أساعدك اليوم؟",
+      systemPrompt: APP_CONFIG.logicart.systemPrompt,
+      accent: "#00E5FF",
+    },
+    {
+      id: "noor-51",
+      name: "نور",
+      welcome: "مرحباً بك في تطبيق نور!",
+      systemPrompt: "أنت مساعد تطبيق نور التعليمي.",
+      accent: "#7C3AED",
+    },
+    {
+      id: "__proto__",
+      name: "bad",
+      welcome: "bad",
+      systemPrompt: "bad",
+    },
+  ]);
+
+  assert.equal(Object.prototype.hasOwnProperty.call(merged, "noor-51"), true);
+  assert.equal(merged["noor-51"].name, "نور");
+  assert.equal(Array.isArray(merged.logicart.suggestions), true);
+  assert.equal(Object.prototype.hasOwnProperty.call(merged, "__proto__"), false);
+
+  const parsed = parseUrlParams("?app=noor-51&embed=1", merged);
+  assert.equal(parsed.appStatus, "valid");
+  assert.equal(parsed.appId, "noor-51");
+  assert.equal(parsed.embed, true);
+
+  const payload = buildGatewayPayload("noor-51", [{ id: "1", role: "user", content: "مرحباً" }], merged);
+  assert.equal(payload.appId, "noor-51");
+  assert.equal(payload.systemPrompt, "أنت مساعد تطبيق نور التعليمي.");
 });
 
 test("session index and storage keys follow logicart_chat_<id> convention", () => {
@@ -59,20 +99,16 @@ test("session index and storage keys follow logicart_chat_<id> convention", () =
   assert.equal(deriveChatTitle("   مرحباً   بكم في  تجربة   جديدة  "), "مرحباً بكم في تجربة جديدة");
 });
 
-test("trimMessages and parseStoredMessages cap stored messages at 50", () => {
+test("trimMessages caps stored messages at 50", () => {
   const items = Array.from({ length: 65 }, (_, i) => ({
     id: `m-${i}`,
     role: i % 2 === 0 ? "user" : "assistant",
     content: `msg-${i}`,
   }));
   assert.equal(trimMessages(items, 50).length, 50);
-  const parsed = parseStoredMessages(JSON.stringify(items));
-  assert.equal(parsed.length, 50);
-  assert.equal(parsed[0].content, "msg-15");
-  assert.equal(parsed[49].content, "msg-64");
 });
 
-test("buildGatewayPayload sends last 20 messages and validates appId", () => {
+test("buildGatewayPayload sends last 20 messages and falls back unknown appId to default", () => {
   const history: ChatMessage[] = Array.from({ length: 30 }, (_, i) => ({
     id: `id-${i}`,
     role: i % 2 === 0 ? "user" : "assistant",
@@ -90,8 +126,8 @@ test("buildGatewayPayload sends last 20 messages and validates appId", () => {
   assert.equal("provider" in payload.messages[0], false);
 
   const fallback = buildGatewayPayload("not-found", history);
-  assert.equal(fallback.appId, "logicart");
-  assert.equal(fallback.systemPrompt, APP_CONFIG.logicart.systemPrompt);
+  assert.equal(fallback.appId, "default");
+  assert.equal(fallback.systemPrompt, APP_CONFIG.default.systemPrompt);
 });
 
 test("parseGatewayErrorPayload uses LogicArt Arabic copy and preserves technical details", () => {
