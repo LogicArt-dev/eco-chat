@@ -1,0 +1,22 @@
+{
+  "name": "eco-gateway",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Self-contained Cloudflare Worker AI gateway with dynamic model discovery, multi-key rotation, and zero runtime dependencies.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/index.ts --bundle --format=esm --target=es2022 --platform=neutral --outfile=dist/index.js",
+    "lint": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test src/index.test.ts",
+    "clean": "rm -rf dist"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "esbuild": "^0.25.0",
+    "tsx": "^4.21.0",
+    "typescript": "^7.0.2"
+  }
+}

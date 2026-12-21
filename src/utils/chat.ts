@@ -1,14 +1,18 @@
 import { APP_CONFIG, DEFAULT_APP_ID } from "../appConfig";
 import {
+  CHATS_INDEX_KEY,
+  CHAT_SESSION_PREFIX,
   GATEWAY_URL,
   MAX_CONTEXT_MESSAGES,
   MAX_STORED_MESSAGES,
+  MODE_STORAGE_KEY,
   REQUEST_TIMEOUT_MS,
-  STORAGE_KEY_PREFIX,
+  THEME_STORAGE_KEY,
 } from "../config";
 import type { Lang } from "../i18n";
 
 export type Theme = "dark" | "light";
+export type BrandMode = "logic" | "art";
 export type ChatRole = "user" | "assistant";
 
 export interface ChatMessage {
@@ -18,6 +22,14 @@ export interface ChatMessage {
   provider?: string;
   model?: string;
   latencyMs?: number;
+}
+
+export interface ChatSessionMeta {
+  id: string;
+  appId: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface GatewayErrorDetail {
@@ -45,10 +57,10 @@ export interface GatewayRequestBody {
 }
 
 export interface ParsedUrlParams {
-  appStatus: "missing" | "valid" | "unknown";
+  appStatus: "defaulted" | "valid" | "unknown";
   requestedAppId: string | null;
   appId: string;
-  theme: Theme;
+  theme: Theme | null;
   lang: Lang;
 }
 
@@ -66,7 +78,6 @@ export function resolveAppId(appId: string | null | undefined): string {
 
 export function parseUrlParams(search: string): ParsedUrlParams {
   const params = new URLSearchParams(search);
-
   const rawApp = params.get("app");
   const trimmedApp = rawApp ? rawApp.trim() : "";
 
@@ -75,7 +86,8 @@ export function parseUrlParams(search: string): ParsedUrlParams {
   let appId = DEFAULT_APP_ID;
 
   if (!trimmedApp) {
-    appStatus = "missing";
+    appStatus = "defaulted";
+    appId = DEFAULT_APP_ID;
   } else if (isKnownAppId(trimmedApp)) {
     appStatus = "valid";
     requestedAppId = trimmedApp;
@@ -87,7 +99,8 @@ export function parseUrlParams(search: string): ParsedUrlParams {
   }
 
   const rawTheme = (params.get("theme") ?? "").trim().toLowerCase();
-  const theme: Theme = rawTheme === "light" ? "light" : "dark";
+  const theme: Theme | null =
+    rawTheme === "light" ? "light" : rawTheme === "dark" ? "dark" : null;
 
   const rawLang = (params.get("lang") ?? "").trim().toLowerCase();
   const lang: Lang = rawLang === "en" ? "en" : "ar";
@@ -101,8 +114,8 @@ export function parseUrlParams(search: string): ParsedUrlParams {
   };
 }
 
-export function getStorageKey(appId: string): string {
-  return `${STORAGE_KEY_PREFIX}${resolveAppId(appId)}`;
+export function getSessionStorageKey(sessionId: string): string {
+  return `${CHAT_SESSION_PREFIX}${sessionId}`;
 }
 
 export function trimMessages<T>(messages: readonly T[], max = MAX_STORED_MESSAGES): T[] {
@@ -111,11 +124,65 @@ export function trimMessages<T>(messages: readonly T[], max = MAX_STORED_MESSAGE
   return messages.slice(messages.length - max);
 }
 
-export function createMessageId(): string {
+export function createId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
   }
   return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+export function deriveChatTitle(text: string, fallback = "محادثة جديدة"): string {
+  const cleaned = text.replace(/\s+/g, " ").trim();
+  if (!cleaned) return fallback;
+  return cleaned.length > 38 ? `${cleaned.slice(0, 38)}…` : cleaned;
+}
+
+export function createSessionMeta(
+  appId: string,
+  title: string,
+  now = Date.now(),
+  id = createId()
+): ChatSessionMeta {
+  return {
+    id,
+    appId: resolveAppId(appId),
+    title: title.trim() || "محادثة جديدة",
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+export function parseSessionsIndex(raw: string | null): ChatSessionMeta[] {
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const valid: ChatSessionMeta[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue;
+      const r = item as Record<string, unknown>;
+      if (typeof r.id !== "string" || !r.id) continue;
+      valid.push({
+        id: r.id,
+        appId: resolveAppId(typeof r.appId === "string" ? r.appId : DEFAULT_APP_ID),
+        title: typeof r.title === "string" && r.title.trim() ? r.title.trim() : "محادثة جديدة",
+        createdAt: typeof r.createdAt === "number" && Number.isFinite(r.createdAt) ? r.createdAt : 0,
+        updatedAt: typeof r.updatedAt === "number" && Number.isFinite(r.updatedAt) ? r.updatedAt : 0,
+      });
+    }
+    return valid.sort((a, b) => b.updatedAt - a.updatedAt);
+  } catch {
+    return [];
+  }
+}
+
+export function filterSessions(
+  sessions: readonly ChatSessionMeta[],
+  query: string
+): ChatSessionMeta[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return sessions.slice();
+  return sessions.filter((s) => s.title.toLowerCase().includes(needle));
 }
 
 export function parseStoredMessages(raw: string | null): ChatMessage[] {
@@ -133,16 +200,12 @@ export function parseStoredMessages(raw: string | null): ChatMessage[] {
         continue;
       }
       const message: ChatMessage = {
-        id: typeof record.id === "string" && record.id ? record.id : createMessageId(),
+        id: typeof record.id === "string" && record.id ? record.id : createId(),
         role,
         content,
       };
-      if (typeof record.provider === "string") {
-        message.provider = record.provider;
-      }
-      if (typeof record.model === "string") {
-        message.model = record.model;
-      }
+      if (typeof record.provider === "string") message.provider = record.provider;
+      if (typeof record.model === "string") message.model = record.model;
       if (typeof record.latencyMs === "number" && Number.isFinite(record.latencyMs)) {
         message.latencyMs = record.latencyMs;
       }
@@ -154,28 +217,77 @@ export function parseStoredMessages(raw: string | null): ChatMessage[] {
   }
 }
 
-export function loadMessages(appId: string): ChatMessage[] {
+export function loadSessionsIndex(): ChatSessionMeta[] {
   try {
-    return parseStoredMessages(window.localStorage.getItem(getStorageKey(appId)));
+    return parseSessionsIndex(window.localStorage.getItem(CHATS_INDEX_KEY));
   } catch {
     return [];
   }
 }
 
-export function saveMessages(appId: string, messages: readonly ChatMessage[]): void {
+export function saveSessionsIndex(sessions: readonly ChatSessionMeta[]): void {
   try {
-    const capped = trimMessages(messages, MAX_STORED_MESSAGES);
-    window.localStorage.setItem(getStorageKey(appId), JSON.stringify(capped));
+    window.localStorage.setItem(CHATS_INDEX_KEY, JSON.stringify(sessions));
   } catch {
-    // Ignore storage quota or iframe sandbox restrictions cleanly.
+    // Ignore storage errors inside restricted frames
   }
 }
 
-export function clearStoredMessages(appId: string): void {
+export function loadSessionMessages(sessionId: string): ChatMessage[] {
   try {
-    window.localStorage.removeItem(getStorageKey(appId));
+    return parseStoredMessages(window.localStorage.getItem(getSessionStorageKey(sessionId)));
   } catch {
-    // Ignore iframe sandbox restrictions cleanly.
+    return [];
+  }
+}
+
+export function saveSessionMessages(sessionId: string, messages: readonly ChatMessage[]): void {
+  try {
+    const capped = trimMessages(messages, MAX_STORED_MESSAGES);
+    window.localStorage.setItem(getSessionStorageKey(sessionId), JSON.stringify(capped));
+  } catch {
+    // Ignore storage errors inside restricted frames
+  }
+}
+
+export function deleteSessionMessages(sessionId: string): void {
+  try {
+    window.localStorage.removeItem(getSessionStorageKey(sessionId));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadStoredMode(): BrandMode {
+  try {
+    return window.localStorage.getItem(MODE_STORAGE_KEY) === "art" ? "art" : "logic";
+  } catch {
+    return "logic";
+  }
+}
+
+export function saveStoredMode(mode: BrandMode): void {
+  try {
+    window.localStorage.setItem(MODE_STORAGE_KEY, mode);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadStoredTheme(urlTheme: Theme | null): Theme {
+  if (urlTheme) return urlTheme;
+  try {
+    return window.localStorage.getItem(THEME_STORAGE_KEY) === "light" ? "light" : "dark";
+  } catch {
+    return "dark";
+  }
+}
+
+export function saveStoredTheme(theme: Theme): void {
+  try {
+    window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+  } catch {
+    // Ignore storage errors
   }
 }
 
@@ -206,11 +318,6 @@ export function parseGatewayErrorPayload(
   }
 
   const record = body as Record<string, unknown>;
-  const message =
-    typeof record.error === "string" && record.error.trim()
-      ? record.error.trim()
-      : fallbackMessage;
-
   let details: GatewayErrorDetail[] | undefined;
   if (Array.isArray(record.details)) {
     const parsedDetails: GatewayErrorDetail[] = [];
@@ -231,7 +338,8 @@ export function parseGatewayErrorPayload(
     }
   }
 
-  return details ? { message, details } : { message };
+  // Always present the respectful LogicArt voice error message to users
+  return details ? { message: fallbackMessage, details } : { message: fallbackMessage };
 }
 
 export function parseGatewaySuccessPayload(body: unknown): GatewaySuccessResponse | null {
@@ -255,12 +363,7 @@ export async function sendChatRequest(
   messages: readonly ChatMessage[],
   options: {
     signal?: AbortSignal;
-    fallbackMessages: {
-      networkError: string;
-      timeoutError: string;
-      invalidResponseError: string;
-      genericError: string;
-    };
+    errorCopy: string;
   }
 ): Promise<
   | { ok: true; data: GatewaySuccessResponse }
@@ -272,9 +375,7 @@ export async function sendChatRequest(
 
   const onExternalAbort = () => controller.abort();
   if (options.signal) {
-    if (options.signal.aborted) {
-      return { ok: false, aborted: true };
-    }
+    if (options.signal.aborted) return { ok: false, aborted: true };
     options.signal.addEventListener("abort", onExternalAbort, { once: true });
   }
 
@@ -308,10 +409,7 @@ export async function sendChatRequest(
       return {
         ok: false,
         aborted: false,
-        error: parseGatewayErrorPayload(
-          parsed,
-          `${options.fallbackMessages.genericError} (HTTP ${response.status})`
-        ),
+        error: parseGatewayErrorPayload(parsed, options.errorCopy),
       };
     }
 
@@ -320,33 +418,19 @@ export async function sendChatRequest(
       return {
         ok: false,
         aborted: false,
-        error: { message: options.fallbackMessages.invalidResponseError },
+        error: { message: options.errorCopy },
       };
     }
 
     return { ok: true, data: success };
-  } catch (err) {
+  } catch {
     if (controller.signal.aborted && !timedOut) {
       return { ok: false, aborted: true };
-    }
-    if (timedOut) {
-      return {
-        ok: false,
-        aborted: false,
-        error: { message: options.fallbackMessages.timeoutError },
-      };
-    }
-    if (err instanceof TypeError) {
-      return {
-        ok: false,
-        aborted: false,
-        error: { message: options.fallbackMessages.networkError },
-      };
     }
     return {
       ok: false,
       aborted: false,
-      error: { message: options.fallbackMessages.genericError },
+      error: { message: options.errorCopy },
     };
   } finally {
     clearTimeout(timeoutId);
@@ -354,14 +438,6 @@ export async function sendChatRequest(
       options.signal.removeEventListener("abort", onExternalAbort);
     }
   }
-}
-
-export function buildAppHref(appId: string, theme: Theme, lang: Lang): string {
-  const params = new URLSearchParams();
-  params.set("app", appId);
-  params.set("theme", theme);
-  params.set("lang", lang);
-  return `?${params.toString()}`;
 }
 
 export function formatAssistantMeta(

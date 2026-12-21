@@ -1,24 +1,22 @@
-# eco-chat
+# LogicArt AI (`eco-chat`)
 
-A lightweight, pure static React + Vite chat interface (MIT licensed) designed to embed inside any mobile or desktop iframe. It ships with **zero external fonts, zero CDNs, zero backend code, and zero API keys**.
+The official standalone **LogicArt AI** Progressive Web App and Capacitor Android hybrid app, built with **React + Vite** and styled with **LogicArt Brand Book v2.0**.
+
+> **نبرهن، لا نعد.**
+
+- Pure frontend static build (`./dist`) — zero API keys, zero `dangerouslySetInnerHTML`.
+- Local `@fontsource` fonts only (`Cairo`, `Tajawal`, `Space Grotesk`, `Plus Jakarta Sans`).
+- Compatible with Cloudflare Workers static assets (`wrangler.toml` untouched) and Capacitor Android debug APK CI.
 
 ## URL Parameters
 
-Load the app with query parameters:
-
 | Parameter | Values | Default | Behavior |
 | --- | --- | --- | --- |
-| `app` | `lulu`, `sakina`, `hasem`, `default` | *(required)* | Missing shows `يرجى تحديد التطبيق عبر ?app=`. Unknown falls back to `default` with a subtle notice. |
-| `theme` | `dark`, `light` | `dark` | Initial color theme (users can toggle live from the header). |
-| `lang` | `ar`, `en` | `ar` | UI language and direction (`rtl` for `ar`, `ltr` for `en`). |
+| `app` | `logicart`, `lulu`, `sakina`, `hasem`, `default` | `logicart` | Defaults to **LogicArt AI** when omitted. Unknown values fall back to `logicart` with a subtle notice. |
+| `theme` | `dark`, `light` | `dark` | Initial theme (overridden by live header toggle, saved locally). |
+| `lang` | `ar`, `en` | `ar` | Language & direction (`rtl` for `ar`, `ltr` for `en`). |
 
-Example:
-
-```text
-https://your-site.pages.dev/?app=sakina&theme=dark&lang=ar
-```
-
-## Gateway Connection
+## Gateway Contract
 
 Configured in `src/config.ts`:
 
@@ -26,32 +24,7 @@ Configured in `src/config.ts`:
 export const GATEWAY_URL = "https://eco-gateway.logicart.workers.dev";
 ```
 
-Requests are sent via `POST ${GATEWAY_URL}/chat`:
-
-```json
-{
-  "appId": "lulu",
-  "messages": [{ "role": "user", "content": "مرحباً" }],
-  "systemPrompt": "..."
-}
-```
-
-- Only the last 20 messages are sent to keep requests small.
-- Up to 50 messages per `appId` are persisted in `localStorage` under `eco_chat_<appId>`.
-- All assistant output is rendered strictly as plain text (never `dangerouslySetInnerHTML`).
-
-## Adding New Apps
-
-Add an entry to `APP_CONFIG` in `src/appConfig.ts`:
-
-```ts
-myApp: {
-  name: "My App",
-  welcome: "Welcome! How can I help?",
-  systemPrompt: "You are a concise, helpful assistant.",
-  accent: "#2563eb",
-}
-```
+Requests go to `POST ${GATEWAY_URL}/chat` with `{ appId, messages, systemPrompt }` (last 20 messages sent; up to 50 persisted per chat in `logicart_chats_index` and `logicart_chat_<id>`). The service worker explicitly skips caching gateway requests.
 
 ## Local Development
 
@@ -63,18 +36,29 @@ npm run typecheck
 npm run build
 ```
 
-## Deploy to Cloudflare Workers & Pages (via GitHub)
+## PWA & Android APK (Capacitor)
 
-This repository is configured with `wrangler.toml` to deploy `./dist` as static assets with SPA fallback (`not_found_handling = "single-page-application"`).
+- **Manifest**: `public/manifest.webmanifest`
+- **Service Worker**: `public/service-worker.js` (registered in production only)
+- **Icons**: `public/logo.svg`, `public/bot-avatar.svg`, `public/icon-192.png`, `public/icon-512.png`, `public/icon-maskable-512.png`, `public/apple-touch-icon.png` (optional `/logo.png` upload automatically overrides `/logo.svg`)
+- **Capacitor Sync**: `npm run cap:sync`
+- **GitHub Actions APK**: `.github/workflows/android-apk.yml` builds an unsigned `app-debug.apk` on every push to `main` and manual dispatch (zero signing secrets required).
 
-1. Push this repository to GitHub (`LogicArt-dev/eco-chat`).
-2. In the **Cloudflare Dashboard**, go to **Workers & Pages → Create → Import a repository**.
-3. Select `LogicArt-dev/eco-chat`.
-4. Cloudflare will detect `wrangler.toml` automatically:
-   - **Build command**: `npm run build`
-   - **Output directory**: `./dist` (configured in `wrangler.toml`)
+## Floating Embed Snippet (50+ Apps)
 
-No backend code, environment variables, or secrets are required.
+Open `/embed-snippet.html` for a live preview and ready-to-copy floating action button (`bot-avatar.svg`, `#00E5FF` Logic Cyan border) + responsive bottom-sheet iframe pointing to:
+
+```text
+https://eco-chat.logicart.workers.dev/?app=lulu|sakina|hasem&theme=dark&lang=ar
+```
+
+## Deploy to Cloudflare Workers & Pages
+
+`wrangler.toml` is already configured at the repository root (`name = "eco-chat"`, `[assets] directory = "./dist"`, `not_found_handling = "single-page-application"`).
+
+1. Connect `LogicArt-dev/eco-chat` in **Cloudflare Dashboard → Workers & Pages**.
+2. Build command: `npm run build`
+3. Assets directory: `./dist` (auto-detected from `wrangler.toml`).
 
 ## License
 

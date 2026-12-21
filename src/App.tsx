@@ -1,37 +1,91 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { APP_CONFIG, DEFAULT_ACCENT } from "./appConfig";
+import { APP_CONFIG } from "./appConfig";
 import { ChatHeader } from "./components/ChatHeader";
 import { Composer } from "./components/Composer";
 import { ErrorBanner } from "./components/ErrorBanner";
 import { MessageList } from "./components/MessageList";
-import { MissingAppView } from "./components/MissingAppView";
+import { Sidebar } from "./components/Sidebar";
 import { MAX_STORED_MESSAGES } from "./config";
+import { useOnlineStatus } from "./hooks/usePWAInstall";
 import { getCopy } from "./i18n";
 import {
-  clearStoredMessages,
-  createMessageId,
-  loadMessages,
+  createId,
+  createSessionMeta,
+  deleteSessionMessages,
+  deriveChatTitle,
+  loadSessionMessages,
+  loadSessionsIndex,
+  loadStoredMode,
+  loadStoredTheme,
   parseUrlParams,
   resolveAppId,
-  saveMessages,
+  saveSessionMessages,
+  saveSessionsIndex,
+  saveStoredMode,
+  saveStoredTheme,
   sendChatRequest,
   trimMessages,
+  type BrandMode,
   type ChatErrorState,
   type ChatMessage,
+  type ChatSessionMeta,
   type Theme,
 } from "./utils/chat";
+
+function initWorkspaceState(initialAppId: string, defaultTitle: string, isExplicitApp: boolean) {
+  const existing = loadSessionsIndex();
+  let sessions = existing.slice();
+  let activeSession: ChatSessionMeta;
+
+  if (isExplicitApp) {
+    // Dedicated initial session for ?app=lulu|sakina|hasem|default
+    const matching = existing.find((s) => s.appId === initialAppId);
+    if (matching) {
+      activeSession = matching;
+    } else {
+      activeSession = createSessionMeta(
+        initialAppId,
+        `${APP_CONFIG[initialAppId]?.name ?? defaultTitle}`
+      );
+      sessions = [activeSession, ...sessions];
+      saveSessionsIndex(sessions);
+    }
+  } else if (existing.length > 0) {
+    activeSession = existing[0];
+  } else {
+    activeSession = createSessionMeta(initialAppId, defaultTitle);
+    sessions = [activeSession];
+    saveSessionsIndex(sessions);
+  }
+
+  return {
+    sessions,
+    activeSessionId: activeSession.id,
+    messages: loadSessionMessages(activeSession.id),
+  };
+}
 
 export function App() {
   const urlParams = useMemo(() => parseUrlParams(window.location.search), []);
   const copy = useMemo(() => getCopy(urlParams.lang), [urlParams.lang]);
-  const appId = resolveAppId(urlParams.appId);
-  const appConfig = APP_CONFIG[appId];
-  const accent = appConfig.accent ?? DEFAULT_ACCENT;
+  const initialAppId = resolveAppId(urlParams.appId);
+  const isExplicitApp = urlParams.appStatus === "valid";
+  const isOnline = useOnlineStatus();
 
-  const [theme, setTheme] = useState<Theme>(urlParams.theme);
-  const [messages, setMessages] = useState<ChatMessage[]>(() =>
-    urlParams.appStatus === "missing" ? [] : loadMessages(appId)
+  const initialData = useMemo(
+    () => initWorkspaceState(initialAppId, copy.untitledChat, isExplicitApp),
+    [initialAppId, copy.untitledChat, isExplicitApp]
   );
+
+  const [sessions, setSessions] = useState<ChatSessionMeta[]>(initialData.sessions);
+  const [activeSessionId, setActiveSessionId] = useState<string>(initialData.activeSessionId);
+  const [messages, setMessages] = useState<ChatMessage[]>(initialData.messages);
+  const [theme, setTheme] = useState<Theme>(() => loadStoredTheme(urlParams.theme));
+  const [mode, setMode] = useState<BrandMode>(() => loadStoredMode());
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth > 780 : false
+  );
+
   const [draft, setDraft] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<ChatErrorState | null>(null);
@@ -39,19 +93,33 @@ export function App() {
   const abortRef = useRef<AbortController | null>(null);
   const lastAttemptRef = useRef<ChatMessage[] | null>(null);
 
-  // Sync document direction, language, theme, accent variable, and page title.
+  const activeSession =
+    sessions.find((s) => s.id === activeSessionId) ?? sessions[0] ?? null;
+  const activeAppId = resolveAppId(activeSession?.appId ?? initialAppId);
+  const activeAppConfig = APP_CONFIG[activeAppId];
+
+  // Sync root attributes for theme, brand mode, language, direction, and meta theme-color
   useEffect(() => {
     const root = document.documentElement;
     root.lang = urlParams.lang;
     root.dir = urlParams.lang === "en" ? "ltr" : "rtl";
     root.setAttribute("data-theme", theme);
-    root.style.setProperty("--accent", accent);
-  }, [accent, theme, urlParams.lang]);
+    root.setAttribute("data-mode", mode);
+    saveStoredTheme(theme);
+    saveStoredMode(mode);
+
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute("content", theme === "dark" ? "#0B0F14" : "#F4F6FA");
+    }
+  }, [theme, mode, urlParams.lang]);
 
   useEffect(() => {
     document.title =
-      urlParams.appStatus === "missing" ? "eco-chat" : `${appConfig.name} · eco-chat`;
-  }, [appConfig.name, urlParams.appStatus]);
+      activeAppId === "logicart"
+        ? "LogicArt AI"
+        : `${activeAppConfig.name} · LogicArt AI`;
+  }, [activeAppConfig.name, activeAppId]);
 
   useEffect(() => {
     return () => {
@@ -59,11 +127,30 @@ export function App() {
     };
   }, []);
 
-  const toggleTheme = () => {
-    setTheme((prev) => (prev === "dark" ? "light" : "dark"));
+  const persistSessions = (next: ChatSessionMeta[]) => {
+    const sorted = [...next].sort((a, b) => b.updatedAt - a.updatedAt);
+    setSessions(sorted);
+    saveSessionsIndex(sorted);
   };
 
-  const dispatchRequest = async (historyToSend: ChatMessage[]) => {
+  const closeOnMobile = () => {
+    if (typeof window !== "undefined" && window.innerWidth <= 780) {
+      setSidebarOpen(false);
+    }
+  };
+
+  const cancelInFlight = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    lastAttemptRef.current = null;
+    setLoading(false);
+  };
+
+  const dispatchRequest = async (
+    targetSessionId: string,
+    targetAppId: string,
+    historyToSend: ChatMessage[]
+  ) => {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -72,14 +159,9 @@ export function App() {
     setLoading(true);
     setError(null);
 
-    const result = await sendChatRequest(appId, historyToSend, {
+    const result = await sendChatRequest(targetAppId, historyToSend, {
       signal: controller.signal,
-      fallbackMessages: {
-        networkError: copy.networkError,
-        timeoutError: copy.timeoutError,
-        invalidResponseError: copy.invalidResponseError,
-        genericError: copy.genericError,
-      },
+      errorCopy: copy.gatewayError,
     });
 
     if (abortRef.current !== controller) {
@@ -90,17 +172,30 @@ export function App() {
 
     if (result.ok) {
       const assistantMessage: ChatMessage = {
-        id: createMessageId(),
+        id: createId(),
         role: "assistant",
         content: result.data.reply,
         provider: result.data.provider,
         model: result.data.model,
         latencyMs: result.data.latencyMs,
       };
-      setMessages((prev) => {
-        const next = trimMessages([...prev, assistantMessage], MAX_STORED_MESSAGES);
-        saveMessages(appId, next);
-        return next;
+
+      const nextMessages = trimMessages(
+        [...historyToSend, assistantMessage],
+        MAX_STORED_MESSAGES
+      );
+      saveSessionMessages(targetSessionId, nextMessages);
+      if (activeSessionId === targetSessionId) {
+        setMessages(nextMessages);
+      }
+
+      const now = Date.now();
+      setSessions((prev) => {
+        const updated = prev
+          .map((s) => (s.id === targetSessionId ? { ...s, updatedAt: now } : s))
+          .sort((a, b) => b.updatedAt - a.updatedAt);
+        saveSessionsIndex(updated);
+        return updated;
       });
       lastAttemptRef.current = null;
       return;
@@ -116,90 +211,181 @@ export function App() {
     if (!content || loading) return;
 
     const userMessage: ChatMessage = {
-      id: createMessageId(),
+      id: createId(),
       role: "user",
       content,
     };
 
     const nextMessages = trimMessages([...messages, userMessage], MAX_STORED_MESSAGES);
     setMessages(nextMessages);
-    saveMessages(appId, nextMessages);
+    saveSessionMessages(activeSessionId, nextMessages);
     setDraft("");
 
-    void dispatchRequest(nextMessages);
+    // Auto-title empty session from first user message
+    const now = Date.now();
+    const shouldRetitle = messages.length === 0;
+    const updatedSessions = sessions.map((s) => {
+      if (s.id !== activeSessionId) return s;
+      return {
+        ...s,
+        title: shouldRetitle ? deriveChatTitle(content, copy.untitledChat) : s.title,
+        updatedAt: now,
+      };
+    });
+    persistSessions(updatedSessions);
+
+    void dispatchRequest(activeSessionId, activeAppId, nextMessages);
   };
 
   const handleRetry = () => {
     if (loading) return;
-    const retryMessages = lastAttemptRef.current ?? messages;
-    if (retryMessages.length === 0) return;
-    void dispatchRequest(retryMessages);
+    const history = lastAttemptRef.current ?? messages;
+    if (history.length === 0) return;
+    void dispatchRequest(activeSessionId, activeAppId, history);
   };
 
-  const handleClear = () => {
-    abortRef.current?.abort();
-    abortRef.current = null;
-    lastAttemptRef.current = null;
-    setLoading(false);
+  const handleRegenerate = () => {
+    if (loading || messages.length === 0) return;
+    let trimIndex = messages.length;
+    while (trimIndex > 0 && messages[trimIndex - 1].role === "assistant") {
+      trimIndex -= 1;
+    }
+    const historyWithoutLastAssistant = messages.slice(0, trimIndex);
+    if (historyWithoutLastAssistant.length === 0) return;
+
+    setMessages(historyWithoutLastAssistant);
+    saveSessionMessages(activeSessionId, historyWithoutLastAssistant);
+    void dispatchRequest(activeSessionId, activeAppId, historyWithoutLastAssistant);
+  };
+
+  const handleNewChat = () => {
+    cancelInFlight();
+    setError(null);
+    setDraft("");
+    const newSession = createSessionMeta(activeAppId, copy.untitledChat);
+    persistSessions([newSession, ...sessions]);
+    setActiveSessionId(newSession.id);
+    setMessages([]);
+    closeOnMobile();
+  };
+
+  const handleSelectSession = (sessionId: string) => {
+    if (sessionId === activeSessionId) {
+      closeOnMobile();
+      return;
+    }
+    cancelInFlight();
+    setError(null);
+    setDraft("");
+    setActiveSessionId(sessionId);
+    setMessages(loadSessionMessages(sessionId));
+    closeOnMobile();
+  };
+
+  const handleRenameSession = (sessionId: string, newTitle: string) => {
+    persistSessions(
+      sessions.map((s) => (s.id === sessionId ? { ...s, title: newTitle } : s))
+    );
+  };
+
+  const handleDeleteSession = (sessionId: string) => {
+    deleteSessionMessages(sessionId);
+    const remaining = sessions.filter((s) => s.id !== sessionId);
+    if (remaining.length === 0) {
+      const fresh = createSessionMeta(activeAppId, copy.untitledChat);
+      persistSessions([fresh]);
+      setActiveSessionId(fresh.id);
+      setMessages([]);
+      cancelInFlight();
+      setError(null);
+      return;
+    }
+
+    persistSessions(remaining);
+    if (sessionId === activeSessionId) {
+      cancelInFlight();
+      setError(null);
+      setActiveSessionId(remaining[0].id);
+      setMessages(loadSessionMessages(remaining[0].id));
+    }
+  };
+
+  const handleClearCurrent = () => {
+    cancelInFlight();
     setError(null);
     setDraft("");
     setMessages([]);
-    clearStoredMessages(appId);
+    deleteSessionMessages(activeSessionId);
   };
 
-  if (urlParams.appStatus === "missing") {
-    return (
-      <MissingAppView
-        theme={theme}
-        lang={urlParams.lang}
-        copy={copy}
-        onToggleTheme={toggleTheme}
-      />
-    );
-  }
-
   return (
-    <div className="app-shell">
-      <ChatHeader
-        appName={appConfig.name}
-        theme={theme}
+    <div className="workspace">
+      <Sidebar
+        open={sidebarOpen}
+        sessions={sessions}
+        activeSessionId={activeSessionId}
         copy={copy}
-        canClear={messages.length > 0 || error !== null || loading}
-        onClear={handleClear}
-        onToggleTheme={toggleTheme}
+        onClose={() => setSidebarOpen(false)}
+        onNewChat={handleNewChat}
+        onSelectSession={handleSelectSession}
+        onRenameSession={handleRenameSession}
+        onDeleteSession={handleDeleteSession}
+        onClearCurrent={handleClearCurrent}
       />
 
-      {urlParams.appStatus === "unknown" && urlParams.requestedAppId && (
-        <div className="app-notice" role="status">
-          {copy.unknownAppNotice(urlParams.requestedAppId)}
-        </div>
-      )}
-
-      {error && (
-        <ErrorBanner
-          error={error}
+      <div className="chat-main-shell">
+        <ChatHeader
+          appName={activeAppConfig.name}
+          theme={theme}
+          mode={mode}
           copy={copy}
-          onRetry={handleRetry}
-          onDismiss={() => setError(null)}
-          retrying={loading}
+          sidebarOpen={sidebarOpen}
+          onToggleSidebar={() => setSidebarOpen((v) => !v)}
+          onToggleMode={setMode}
+          onToggleTheme={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
         />
-      )}
 
-      <MessageList
-        welcome={appConfig.welcome}
-        messages={messages}
-        loading={loading}
-        copy={copy}
-      />
+        {!isOnline && (
+          <div className="offline-banner" role="status">
+            {copy.offlineBanner}
+          </div>
+        )}
 
-      <Composer
-        value={draft}
-        loading={loading}
-        copy={copy}
-        onChange={setDraft}
-        onSubmit={handleSend}
-      />
+        {urlParams.appStatus === "unknown" && urlParams.requestedAppId && (
+          <div className="app-notice" role="status">
+            {copy.unknownAppNotice(urlParams.requestedAppId)}
+          </div>
+        )}
+
+        {error && (
+          <ErrorBanner
+            error={error}
+            copy={copy}
+            onRetry={handleRetry}
+            onDismiss={() => setError(null)}
+            retrying={loading}
+          />
+        )}
+
+        <MessageList
+          welcome={activeAppConfig.welcome}
+          messages={messages}
+          loading={loading}
+          copy={copy}
+          onRegenerate={handleRegenerate}
+        />
+
+        <Composer
+          value={draft}
+          loading={loading}
+          lang={urlParams.lang}
+          copy={copy}
+          onChange={setDraft}
+          onSubmit={handleSend}
+        />
+      </div>
     </div>
   );
 }
+
 export default App;

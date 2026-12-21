@@ -1,7 +1,27 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+
+// Locally bundled Brand Book v2.0 fonts (zero external CDNs)
+import "@fontsource/cairo/arabic-700.css";
+import "@fontsource/tajawal/arabic-400.css";
+import "@fontsource/tajawal/arabic-500.css";
+import "@fontsource/tajawal/arabic-700.css";
+import "@fontsource/space-grotesk/latin-600.css";
+import "@fontsource/plus-jakarta-sans/latin-400.css";
+import "@fontsource/plus-jakarta-sans/latin-500.css";
+import "@fontsource/plus-jakarta-sans/latin-600.css";
+
 import App from "./App";
 import "./styles.css";
+
+// Register Service Worker in production only
+if (import.meta.env.PROD && "serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/service-worker.js").catch(() => {
+      // Ignore registration failures in sandboxed iframes
+    });
+  });
+}
 
 const rootElement = document.getElementById("root");
 if (rootElement) {

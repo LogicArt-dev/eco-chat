@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="LogicArt AI Logo">
+  <defs>
+    <linearGradient id="la-swoosh" x1="62" y1="20" x2="102" y2="106" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7C3AED" />
+      <stop offset="55%" stop-color="#C026D3" />
+      <stop offset="100%" stop-color="#FF2DAA" />
+    </linearGradient>
+    <linearGradient id="la-bg" x1="0" y1="0" x2="128" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#111827" />
+      <stop offset="100%" stop-color="#0B0F14" />
+    </linearGradient>
+    <filter id="la-cyan-glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="2.2" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Rounded dark canvas -->
+  <rect x="2" y="2" width="124" height="124" rx="28" fill="url(#la-bg)" stroke="#1F2937" stroke-width="2" />
+
+  <!-- Subtle circuit grid echo -->
+  <path d="M18 32 H34 M94 96 H110" stroke="#1F2937" stroke-width="1.5" stroke-linecap="round" opacity="0.7" />
+
+  <!-- Left side: 3 cyan circuit traces forming stylized left leg & crossbar of A -->
+  <g fill="none" stroke="#00E5FF" stroke-linecap="round" stroke-linejoin="round" filter="url(#la-cyan-glow)">
+    <!-- Outer trace rising to apex -->
+    <path d="M29 98 L56 30" stroke-width="5.5" />
+    <!-- Middle inner leg trace -->
+    <path d="M44 98 L54 73 H72" stroke-width="4.5" />
+    <!-- Lower crossbar branch -->
+    <path d="M35 84 H64" stroke-width="4" />
+  </g>
+
+  <!-- 3 circular circuit nodes on left side -->
+  <g>
+    <circle cx="29" cy="98" r="6.5" fill="#0B0F14" stroke="#00E5FF" stroke-width="3.5" />
+    <circle cx="29" cy="98" r="2.1" fill="#00E5FF" />
+
+    <circle cx="44" cy="98" r="5.5" fill="#0B0F14" stroke="#00E5FF" stroke-width="3" />
+    <circle cx="44" cy="98" r="1.8" fill="#00E5FF" />
+
+    <circle cx="64" cy="84" r="5" fill="#0B0F14" stroke="#00E5FF" stroke-width="2.8" />
+    <circle cx="64" cy="84" r="1.6" fill="#00E5FF" />
+  </g>
+
+  <!-- Right side: violet-to-magenta swoosh completing stylized A -->
+  <path
+    d="M55 28 C61 19 69 20 74 29 L102 97 C104 102 99 106 94 103 L81 94 C78 92 77 89 75 84 L62 49 C60 44 58 43 56 47 L53 40 C52 36 53 31 55 28 Z"
+    fill="url(#la-swoosh)"
+  />
+  <!-- Graceful crossbar ribbon accent -->
+  <path
+    d="M52 72 Q73 66 93 74"
+    fill="none"
+    stroke="url(#la-swoosh)"
+    stroke-width="5.5"
+    stroke-linecap="round"
+  />
+  <!-- Subtle apex highlight -->
+  <circle cx="64" cy="27" r="3" fill="#F9FAFB" opacity="0.9" />
+</svg>

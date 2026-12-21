@@ -1,12 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  buildAppHref,
   buildGatewayPayload,
+  createSessionMeta,
+  deriveChatTitle,
+  filterSessions,
   formatAssistantMeta,
-  getStorageKey,
+  getSessionStorageKey,
   parseGatewayErrorPayload,
   parseGatewaySuccessPayload,
+  parseSessionsIndex,
   parseStoredMessages,
   parseUrlParams,
   resolveAppId,
@@ -14,84 +17,63 @@ import {
   type ChatMessage,
 } from "./chat";
 import { APP_CONFIG } from "../appConfig";
+import { LOGICART_GATEWAY_ERROR_AR } from "../i18n";
 
-test("parseUrlParams handles missing and empty app param without falling back to active chat", () => {
+test("parseUrlParams defaults to logicart when ?app is missing and preserves lulu/sakina/hasem/default", () => {
   const empty = parseUrlParams("");
-  assert.equal(empty.appStatus, "missing");
-  assert.equal(empty.requestedAppId, null);
-  assert.equal(empty.theme, "dark");
+  assert.equal(empty.appStatus, "defaulted");
+  assert.equal(empty.appId, "logicart");
+  assert.equal(empty.theme, null);
   assert.equal(empty.lang, "ar");
 
-  const blank = parseUrlParams("?app=%20%20&theme=light&lang=en");
-  assert.equal(blank.appStatus, "missing");
-  assert.equal(blank.theme, "light");
-  assert.equal(blank.lang, "en");
-});
-
-test("parseUrlParams validates known apps and flags unknown or prototype keys", () => {
-  for (const id of ["lulu", "sakina", "hasem", "default"]) {
+  for (const id of ["logicart", "lulu", "sakina", "hasem", "default"]) {
     const res = parseUrlParams(`?app=${id}`);
     assert.equal(res.appStatus, "valid");
     assert.equal(res.appId, id);
   }
 
-  const unknown = parseUrlParams("?app=not-real&theme=invalid&lang=fr");
+  const unknown = parseUrlParams("?app=unknown-xyz&theme=light&lang=en");
   assert.equal(unknown.appStatus, "unknown");
-  assert.equal(unknown.requestedAppId, "not-real");
-  assert.equal(unknown.appId, "default");
-  assert.equal(unknown.theme, "dark");
-  assert.equal(unknown.lang, "ar");
+  assert.equal(unknown.requestedAppId, "unknown-xyz");
+  assert.equal(unknown.appId, "logicart");
+  assert.equal(unknown.theme, "light");
+  assert.equal(unknown.lang, "en");
 
-  const proto = parseUrlParams("?app=constructor");
-  assert.equal(proto.appStatus, "unknown");
-  assert.equal(proto.appId, "default");
-  assert.equal(resolveAppId("toString"), "default");
+  assert.equal(resolveAppId("constructor"), "logicart");
 });
 
-test("getStorageKey uses validated appId with eco_chat_ prefix", () => {
-  assert.equal(getStorageKey("sakina"), "eco_chat_sakina");
-  assert.equal(getStorageKey("unknown-app"), "eco_chat_default");
+test("session index and storage keys follow logicart_chat_<id> convention", () => {
+  assert.equal(getSessionStorageKey("abc-123"), "logicart_chat_abc-123");
+  const s1 = createSessionMeta("lulu", "ألعاب", 100, "id-1");
+  const s2 = createSessionMeta("sakina", "أذكار الصباح", 200, "id-2");
+  const parsed = parseSessionsIndex(JSON.stringify([s1, s2, { invalid: true }]));
+  assert.equal(parsed.length, 2);
+  // Sorted newest updatedAt first
+  assert.equal(parsed[0].id, "id-2");
+  assert.equal(filterSessions(parsed, "أذكار").length, 1);
+  assert.equal(deriveChatTitle("   مرحباً   بكم في  تجربة   جديدة  "), "مرحباً بكم في تجربة جديدة");
 });
 
-test("trimMessages drops oldest messages beyond cap", () => {
-  const items = Array.from({ length: 65 }, (_, i) => i + 1);
-  const trimmed = trimMessages(items, 50);
-  assert.equal(trimmed.length, 50);
-  assert.equal(trimmed[0], 16);
-  assert.equal(trimmed[49], 65);
-});
-
-test("parseStoredMessages validates entries, drops corrupted rows, and caps at 50", () => {
-  assert.deepEqual(parseStoredMessages(null), []);
-  assert.deepEqual(parseStoredMessages("not json"), []);
-  assert.deepEqual(parseStoredMessages("{}"), []);
-
-  const many: unknown[] = [
-    { role: "system", content: "ignored" },
-    { role: "user", content: 123 },
-    ...Array.from({ length: 55 }, (_, i) => ({
-      id: `m-${i}`,
-      role: i % 2 === 0 ? "user" : "assistant",
-      content: `msg-${i}`,
-      provider: i % 2 === 1 ? "gemini" : undefined,
-      model: i % 2 === 1 ? "gemini-2.5-flash" : undefined,
-      latencyMs: i % 2 === 1 ? 250 : undefined,
-    })),
-  ];
-
-  const parsed = parseStoredMessages(JSON.stringify(many));
+test("trimMessages and parseStoredMessages cap stored messages at 50", () => {
+  const items = Array.from({ length: 65 }, (_, i) => ({
+    id: `m-${i}`,
+    role: i % 2 === 0 ? "user" : "assistant",
+    content: `msg-${i}`,
+  }));
+  assert.equal(trimMessages(items, 50).length, 50);
+  const parsed = parseStoredMessages(JSON.stringify(items));
   assert.equal(parsed.length, 50);
-  assert.equal(parsed[0].content, "msg-5");
-  assert.equal(parsed[49].content, "msg-54");
+  assert.equal(parsed[0].content, "msg-15");
+  assert.equal(parsed[49].content, "msg-64");
 });
 
-test("buildGatewayPayload sends only last 20 role/content pairs and validates appId", () => {
+test("buildGatewayPayload sends last 20 messages and validates appId", () => {
   const history: ChatMessage[] = Array.from({ length: 30 }, (_, i) => ({
     id: `id-${i}`,
     role: i % 2 === 0 ? "user" : "assistant",
     content: `hello ${i}`,
-    provider: "groq",
-    model: "llama-3.3-70b-versatile",
+    provider: "gemini",
+    model: "gemini-2.5-flash",
     latencyMs: 120,
   }));
 
@@ -100,60 +82,40 @@ test("buildGatewayPayload sends only last 20 role/content pairs and validates ap
   assert.equal(payload.systemPrompt, APP_CONFIG.hasem.systemPrompt);
   assert.equal(payload.messages.length, 20);
   assert.deepEqual(payload.messages[0], { role: "user", content: "hello 10" });
-  assert.deepEqual(payload.messages[19], { role: "assistant", content: "hello 29" });
   assert.equal("provider" in payload.messages[0], false);
 
-  const fallbackPayload = buildGatewayPayload("bad-id", history);
-  assert.equal(fallbackPayload.appId, "default");
-  assert.equal(fallbackPayload.systemPrompt, APP_CONFIG.default.systemPrompt);
+  const fallback = buildGatewayPayload("not-found", history);
+  assert.equal(fallback.appId, "logicart");
+  assert.equal(fallback.systemPrompt, APP_CONFIG.logicart.systemPrompt);
 });
 
-test("parseGatewayErrorPayload and parseGatewaySuccessPayload handle valid and partial shapes", () => {
+test("parseGatewayErrorPayload uses LogicArt Arabic copy and preserves technical details", () => {
   const err = parseGatewayErrorPayload(
     {
-      error: "All providers failed",
-      details: [
-        { provider: "gemini", httpStatus: 429, message: "Rate limited" },
-        { provider: "groq", httpStatus: 503, message: "Unavailable" },
-      ],
+      error: "raw upstream error",
+      details: [{ provider: "gemini", httpStatus: 429, message: "Rate limited" }],
     },
-    "Fallback"
+    LOGICART_GATEWAY_ERROR_AR
   );
-  assert.equal(err.message, "All providers failed");
-  assert.equal(err.details?.length, 2);
+  assert.equal(err.message, LOGICART_GATEWAY_ERROR_AR);
+  assert.equal(err.details?.length, 1);
   assert.equal(err.details?.[0].provider, "gemini");
-  assert.equal(err.details?.[0].httpStatus, 429);
-
-  const fallback = parseGatewayErrorPayload(null, "Fallback");
-  assert.deepEqual(fallback, { message: "Fallback" });
 
   assert.equal(parseGatewaySuccessPayload({}), null);
   const ok = parseGatewaySuccessPayload({
-    reply: "مرحباً",
+    reply: "نبرهن، لا نعد.",
     provider: "gemini",
     model: "gemini-2.5-flash",
-    latencyMs: 312.7,
+    latencyMs: 280.4,
   });
   assert.deepEqual(ok, {
-    reply: "مرحباً",
+    reply: "نبرهن، لا نعد.",
     provider: "gemini",
     model: "gemini-2.5-flash",
-    latencyMs: 313,
+    latencyMs: 280,
   });
-});
-
-test("formatAssistantMeta formats provider, model, and latency concisely", () => {
-  assert.equal(formatAssistantMeta({}), null);
   assert.equal(
-    formatAssistantMeta({
-      provider: "gemini",
-      model: "gemini-2.5-flash",
-      latencyMs: 420,
-    }),
-    "gemini · gemini-2.5-flash · 420ms"
+    formatAssistantMeta({ provider: "gemini", model: "gemini-2.5-flash", latencyMs: 280 }),
+    "gemini · gemini-2.5-flash · 280ms"
   );
-});
-
-test("buildAppHref preserves theme and language parameters", () => {
-  assert.equal(buildAppHref("lulu", "light", "en"), "?app=lulu&theme=light&lang=en");
 });

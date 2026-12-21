@@ -1,74 +1,89 @@
 import type { UiCopy } from "../i18n";
-import type { Theme } from "../utils/chat";
+import type { BrandMode, Theme } from "../utils/chat";
+import { BrandLogo } from "./BrandLogo";
 
 interface ChatHeaderProps {
   appName: string;
   theme: Theme;
+  mode: BrandMode;
   copy: UiCopy;
-  canClear: boolean;
-  onClear: () => void;
+  sidebarOpen: boolean;
+  onToggleSidebar: () => void;
+  onToggleMode: (mode: BrandMode) => void;
   onToggleTheme: () => void;
-}
-
-function getMonogram(appName: string): string {
-  const trimmed = appName.trim();
-  if (!trimmed) return "؟";
-  const withoutAl =
-    trimmed.length > 2 && trimmed.startsWith("ال") ? trimmed.slice(2) : trimmed;
-  return withoutAl.slice(0, 1);
 }
 
 export function ChatHeader({
   appName,
   theme,
+  mode,
   copy,
-  canClear,
-  onClear,
+  sidebarOpen,
+  onToggleSidebar,
+  onToggleMode,
   onToggleTheme,
 }: ChatHeaderProps) {
-  const monogram = getMonogram(appName);
-
   return (
     <header className="chat-header">
-      <div className="header-brand">
-        <span className="brand-mark" aria-hidden="true">
-          {monogram}
-        </span>
-        <h1 className="header-title">{appName}</h1>
-      </div>
-
-      <div className="header-actions">
+      <div className="header-start">
         <button
           type="button"
-          className="header-btn"
-          onClick={onClear}
-          disabled={!canClear}
-          aria-label={copy.clearChat}
-          title={copy.clearChat}
+          className="icon-btn"
+          onClick={onToggleSidebar}
+          aria-expanded={sidebarOpen}
+          aria-label={sidebarOpen ? copy.closeSidebar : copy.openSidebar}
+          title={sidebarOpen ? copy.closeSidebar : copy.openSidebar}
         >
           <svg
-            width="17"
-            height="17"
+            width="18"
+            height="18"
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
-            strokeWidth="1.9"
+            strokeWidth="2"
             strokeLinecap="round"
             strokeLinejoin="round"
             aria-hidden="true"
           >
-            <path d="M3 6h18" />
-            <path d="M8 6V4h8v2" />
-            <path d="M6 6l1 14h10l1-14" />
-            <path d="M10 11v6" />
-            <path d="M14 11v6" />
+            <line x1="3" y1="6" x2="21" y2="6" />
+            <line x1="3" y1="12" x2="21" y2="12" />
+            <line x1="3" y1="18" x2="21" y2="18" />
           </svg>
-          <span className="header-btn-label">{copy.clearChat}</span>
         </button>
+
+        <div className="header-brand">
+          <BrandLogo size={28} className="header-logo" />
+          <h1 className="header-title">{appName}</h1>
+        </div>
+      </div>
+
+      <div className="header-end">
+        <div
+          className="mode-switch"
+          role="group"
+          aria-label={copy.modeToggleLabel}
+        >
+          <button
+            type="button"
+            className={`mode-btn ${mode === "logic" ? "mode-btn-active-logic" : ""}`}
+            aria-pressed={mode === "logic"}
+            onClick={() => onToggleMode("logic")}
+          >
+            {copy.modeLogic}
+          </button>
+          <button
+            type="button"
+            className={`mode-btn ${mode === "art" ? "mode-btn-active-art" : ""}`}
+            aria-pressed={mode === "art"}
+            onClick={() => onToggleMode("art")}
+          >
+            {copy.modeArt}
+          </button>
+        </div>
 
         <button
           type="button"
-          className="header-btn header-btn-icon"
+          className="icon-btn"
           onClick={onToggleTheme}
           aria-label={theme === "dark" ? copy.switchToLight : copy.switchToDark}
           title={theme === "dark" ? copy.switchToLight : copy.switchToDark}
@@ -93,7 +108,7 @@ export function ChatHeader({
               <path d="M2 12h2" />
               <path d="M20 12h2" />
               <path d="M6.34 17.66l-1.41 1.41" />
-              <path d="M19.07 4.93l-1.41 1.41" />
+              <path d="M19.07 4.93l1.41 1.41" />
             </svg>
           ) : (
             <svg
