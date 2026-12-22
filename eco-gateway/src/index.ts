@@ -204,9 +204,6 @@ interface GeminiPayload {
   generationConfig: {
     temperature: number;
     maxOutputTokens: number;
-    thinkingConfig?: {
-      thinkingBudget: number;
-    };
   };
 }
 
@@ -287,8 +284,7 @@ const UPSTREAM_TIMEOUT_MS = 25000;
 const MULTIMODAL_TIMEOUT_MS = 45000;
 const ERROR_MESSAGE_MAX_LEN = 300;
 const FETCH_ERROR_MAX_LEN = 300;
-const GEMINI_MAX_OUTPUT_TOKENS = 800;
-const GEMINI_MULTIMODAL_MAX_OUTPUT_TOKENS = 1500;
+const GEMINI_MAX_OUTPUT_TOKENS = 2048;
 const GEMINI_TEMPERATURE = 0.7;
 const OPENROUTER_REFERER = "https://eco-chat.logicart.workers.dev";
 const OPENROUTER_TITLE = "EcoEcosystem";
@@ -322,19 +318,11 @@ const CORS_HEADERS: Readonly<Record<string, string>> = {
   "Access-Control-Allow-Headers": "Content-Type",
 };
 
-const GEMINI_PREFERRED_MODELS = [
-  "gemini-2.5-flash-lite",
-  "gemini-2.0-flash-lite",
-  "gemini-2.0-flash",
-  "gemini-1.5-flash-8b",
-  "gemini-1.5-flash",
-] as const;
-
-const GEMINI_VISION_PREFERRED_MODELS = [
-  "gemini-2.0-flash",
-  "gemini-1.5-flash",
-  "gemini-2.5-flash",
-  "gemini-2.5-flash-lite",
+const GEMINI_MODEL_PRIORITY = [
+  "gemini-3.5-flash-lite",
+  "gemini-3.8-flash",
+  "gemini-flash-lite-latest",
+  "gemini-flash-latest",
 ] as const;
 
 const GROQ_PREFERRED_MODELS = [
@@ -1199,9 +1187,10 @@ function isLikelyChatModel(id: string): boolean {
 
 function isDisallowedGeminiModel(id: string): boolean {
   const lower = id.toLowerCase();
+  if ((GEMINI_MODEL_PRIORITY as readonly string[]).includes(lower)) {
+    return false;
+  }
   return (
-    lower === "gemini-flash-latest" ||
-    lower === "gemini-2.5-pro" ||
     lower.includes("pro") ||
     lower.includes("preview") ||
     lower.includes("latest") ||
@@ -1213,6 +1202,11 @@ function orderGeminiModels(candidates: readonly string[], preferred: readonly st
   const ordered: string[] = [];
   for (const name of preferred) {
     if (candidates.includes(name) && !ordered.includes(name)) ordered.push(name);
+  }
+  if (ordered.length === 0) {
+    for (const name of preferred) {
+      if (!ordered.includes(name)) ordered.push(name);
+    }
   }
   const nonSpecialized = (id: string): boolean => {
     const lower = id.toLowerCase();
@@ -1259,7 +1253,7 @@ function pickGeminiModels(payload: unknown): string[] {
     }
   }
   if (candidates.length === 0) return [];
-  return orderGeminiModels(candidates, GEMINI_PREFERRED_MODELS);
+  return orderGeminiModels(candidates, GEMINI_MODEL_PRIORITY);
 }
 
 function extractActiveIds(payload: unknown): string[] {
@@ -1359,7 +1353,6 @@ function pickOpenRouterModels(payload: unknown): string[] {
 
 function buildGeminiPayload(
   messages: readonly ChatMessage[],
-  model?: string,
   attachments?: readonly ChatAttachment[],
 ): GeminiPayload {
   const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
@@ -1398,17 +1391,8 @@ function buildGeminiPayload(
   }
   const generationConfig: GeminiPayload["generationConfig"] = {
     temperature: GEMINI_TEMPERATURE,
-    maxOutputTokens: hasAttachments
-      ? GEMINI_MULTIMODAL_MAX_OUTPUT_TOKENS
-      : GEMINI_MAX_OUTPUT_TOKENS,
+    maxOutputTokens: GEMINI_MAX_OUTPUT_TOKENS,
   };
-  if (
-    !hasAttachments &&
-    typeof model === "string" &&
-    model.toLowerCase().includes("2.5")
-  ) {
-    generationConfig.thinkingConfig = { thinkingBudget: 0 };
-  }
   const body: GeminiPayload = { contents, generationConfig };
   if (systemParts.length > 0) {
     body.systemInstruction = {
@@ -1791,6 +1775,10 @@ async function discoverModels(
 
   const chosen = picker(payload);
   if (chosen.length === 0) {
+    if (provider === "gemini") {
+      modelCache.set(cacheKey, { models: [...GEMINI_MODEL_PRIORITY], fetchedAt: Date.now() });
+      return { ok: true, models: [...GEMINI_MODEL_PRIORITY] };
+    }
     if (provider === "zai") {
       modelCache.set(cacheKey, { models: [...ZAI_FALLBACK_MODELS], fetchedAt: Date.now() });
       return { ok: true, models: [...ZAI_FALLBACK_MODELS] };
@@ -1825,7 +1813,7 @@ async function invokeProviderChat(
   switch (provider) {
     case "gemini":
       url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
-      body = buildGeminiPayload(messages, model, attachments);
+      body = buildGeminiPayload(messages, attachments);
       extractor = extractGeminiReply;
       break;
     case "groq":
@@ -2058,9 +2046,7 @@ async function runWithRotation(
       if (provider === "gemini") {
         let lastError: UpstreamCallError | null = null;
         let refreshedOnce = false;
-        let candidates = hasAttachments
-          ? orderGeminiModels(discovery.models, GEMINI_VISION_PREFERRED_MODELS)
-          : discovery.models;
+        let candidates = orderGeminiModels(discovery.models, GEMINI_MODEL_PRIORITY);
         for (let i = 0; i < candidates.length; i++) {
           const model = candidates[i];
           const completion = await invokeProviderChat(
@@ -2077,9 +2063,7 @@ async function runWithRotation(
             const refreshed = await discoverModels(provider, key, slotId, true, allSecrets);
             if (refreshed.ok && refreshed.models.length > 0) {
               discovery = refreshed;
-              candidates = hasAttachments
-                ? orderGeminiModels(discovery.models, GEMINI_VISION_PREFERRED_MODELS)
-                : discovery.models;
+              candidates = orderGeminiModels(discovery.models, GEMINI_MODEL_PRIORITY);
               i = -1;
               continue;
             }
@@ -2096,7 +2080,7 @@ async function runWithRotation(
             };
           }
           lastError = completion;
-          if (completion.status === 503) continue;
+          if (completion.status === 404 || completion.status === 503) continue;
           if (completion.status === 504) break;
           markCooldownForStatus(slotId, completion.status);
           break;
@@ -2734,7 +2718,15 @@ export default {
         (sum, provider) => sum + getProviderKeys(env, provider).length,
         0,
       );
-      return jsonResponse({ status: "ok", providers, totalKeys }, 200);
+      return jsonResponse(
+        {
+          status: "ok",
+          providers,
+          totalKeys,
+          geminiModelPriority: [...GEMINI_MODEL_PRIORITY],
+        },
+        200,
+      );
     }
 
     if (path === "/admin/status" && method === "GET") {
