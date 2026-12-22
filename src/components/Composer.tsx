@@ -16,6 +16,7 @@ import {
   exceedsTotalAttachmentLimit,
   formatBytes,
   formatMB,
+  IMAGE_TOO_LARGE_AFTER_COMPRESS_AR,
   processUploadedFile,
   UNSUPPORTED_IMAGE_FORMAT_AR,
   validateAttachment,
@@ -304,6 +305,12 @@ export function Composer({
         const file = fileList[i];
         try {
           const items = await processUploadedFile(file);
+          for (const item of items) {
+            if (item.error === IMAGE_TOO_LARGE_AFTER_COMPRESS_AR) {
+              setAttachError(IMAGE_TOO_LARGE_AFTER_COMPRESS_AR);
+              onToast?.(IMAGE_TOO_LARGE_AFTER_COMPRESS_AR);
+            }
+          }
           collected.push(...items);
         } catch (err) {
           const msg = err instanceof Error ? err.message : "تعذّر معالجة الملف.";

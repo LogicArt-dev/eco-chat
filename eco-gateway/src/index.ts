@@ -293,11 +293,19 @@ const GEMINI_TEMPERATURE = 0.7;
 const OPENROUTER_REFERER = "https://eco-chat.logicart.workers.dev";
 const OPENROUTER_TITLE = "EcoEcosystem";
 
+const MIME_ALIASES: Readonly<Record<string, string>> = {
+  "image/jpg": "image/jpeg",
+  "image/pjpeg": "image/jpeg",
+  "image/x-png": "image/png",
+};
+const SUPPORTED_IMAGE_MIMES_LABEL =
+  "image/jpeg, image/png, image/webp, image/heic, image/heif";
 const ALLOWED_IMAGE_MIMES = new Set<string>([
   "image/jpeg",
   "image/png",
   "image/webp",
-  "image/gif",
+  "image/heic",
+  "image/heif",
 ]);
 const ALLOWED_AUDIO_MIMES = new Set<string>([
   "audio/mpeg",
@@ -605,50 +613,87 @@ function sanitizeBase64(rawData: string): string {
   return cleaned;
 }
 
+function normalizeMime(rawMime: string): string {
+  const lower = rawMime.trim().toLowerCase();
+  return MIME_ALIASES[lower] ?? lower;
+}
+
 function validateAttachmentMime(
   type: AttachmentType,
   rawMime: string,
-): { ok: true; mime: string } | { ok: false; mime: string; reason: string } {
-  const lower = rawMime.trim().toLowerCase();
-  if (lower.length === 0) {
-    return { ok: false, mime: "", reason: "unsupported mime: (empty)" };
-  }
-  if (lower === "image/heic" || lower === "image/heif") {
+): { ok: true; normalizedMime: string } | { ok: false; normalizedMime: string; reason: string } {
+  const normalizedMime = normalizeMime(rawMime);
+  if (normalizedMime.length === 0) {
     return {
       ok: false,
-      mime: lower,
-      reason:
-        "HEIC_UNSUPPORTED: Gemini inline_data does not reliably accept HEIC/HEIF images. Please convert to image/jpeg on the frontend.",
+      normalizedMime: "",
+      reason: `mime '' not supported. Supported: ${SUPPORTED_IMAGE_MIMES_LABEL}`,
     };
   }
   if (type === "image") {
-    if (ALLOWED_IMAGE_MIMES.has(lower)) {
-      return { ok: true, mime: lower };
+    if (normalizedMime === "application/octet-stream") {
+      return {
+        ok: false,
+        normalizedMime,
+        reason:
+          "application/octet-stream is not accepted for images. Please convert the image to JPEG (image/jpeg).",
+      };
     }
-    return { ok: false, mime: lower, reason: `unsupported mime: ${lower}` };
+    if (ALLOWED_IMAGE_MIMES.has(normalizedMime)) {
+      return { ok: true, normalizedMime };
+    }
+    return {
+      ok: false,
+      normalizedMime,
+      reason: `mime '${normalizedMime}' not supported. Supported: ${SUPPORTED_IMAGE_MIMES_LABEL}`,
+    };
   }
   if (type === "video_frame") {
-    if (lower.startsWith("video/")) {
-      return { ok: true, mime: "image/jpeg" };
+    if (normalizedMime === "application/octet-stream") {
+      return {
+        ok: false,
+        normalizedMime,
+        reason:
+          "application/octet-stream is not accepted for video frames. Please convert the frame to JPEG (image/jpeg).",
+      };
     }
-    if (ALLOWED_IMAGE_MIMES.has(lower)) {
-      return { ok: true, mime: lower };
+    if (normalizedMime.startsWith("video/")) {
+      return { ok: true, normalizedMime: "image/jpeg" };
     }
-    return { ok: false, mime: lower, reason: `unsupported mime: ${lower}` };
+    if (ALLOWED_IMAGE_MIMES.has(normalizedMime)) {
+      return { ok: true, normalizedMime };
+    }
+    return {
+      ok: false,
+      normalizedMime,
+      reason: `mime '${normalizedMime}' not supported. Supported: ${SUPPORTED_IMAGE_MIMES_LABEL}`,
+    };
   }
   if (type === "audio") {
-    if (ALLOWED_AUDIO_MIMES.has(lower)) {
-      return { ok: true, mime: lower };
+    if (ALLOWED_AUDIO_MIMES.has(normalizedMime)) {
+      return { ok: true, normalizedMime };
     }
-    return { ok: false, mime: lower, reason: `unsupported mime: ${lower}` };
+    return {
+      ok: false,
+      normalizedMime,
+      reason: `mime '${normalizedMime}' not supported for audio. Supported: audio/mpeg, audio/mp3, audio/wav, audio/webm, audio/mp4`,
+    };
   }
   if (type === "pdf") {
-    if (ALLOWED_PDF_MIMES.has(lower)) {
-      return { ok: true, mime: lower };
+    if (ALLOWED_PDF_MIMES.has(normalizedMime)) {
+      return { ok: true, normalizedMime };
     }
-    return { ok: false, mime: lower, reason: `unsupported mime: ${lower}` };
+    return {
+      ok: false,
+      normalizedMime,
+      reason: `mime '${normalizedMime}' not supported for pdf. Supported: application/pdf`,
+    };
   }
-  return { ok: false, mime: lower, reason: `unsupported mime: ${lower}` };
+  return {
+    ok: false,
+    normalizedMime,
+    reason: `mime '${normalizedMime}' not supported. Supported: ${SUPPORTED_IMAGE_MIMES_LABEL}`,
+  };
 }
 
 function payloadTooLargeResponse(
@@ -781,7 +826,7 @@ function validateChatRequest(
           return {
             ok: false,
             status: 400,
-            error: "INVALID_ATTACHMENT",
+            error: "UNSUPPORTED_MIME",
             details: [
               {
                 stage: "mime",
@@ -796,7 +841,7 @@ function validateChatRequest(
           return {
             ok: false,
             status: 400,
-            error: "INVALID_ATTACHMENT",
+            error: "INVALID_BASE64",
             details: [
               {
                 stage: "base64_decode",
@@ -812,7 +857,7 @@ function validateChatRequest(
           return {
             ok: false,
             status: 400,
-            error: "INVALID_ATTACHMENT",
+            error: "INVALID_BASE64",
             details: [
               {
                 stage: "base64_decode",
@@ -864,7 +909,7 @@ function validateChatRequest(
           return {
             ok: false,
             status: 400,
-            error: "INVALID_ATTACHMENT",
+            error: "INVALID_BASE64",
             details: [
               {
                 stage: "base64_decode",
@@ -879,7 +924,7 @@ function validateChatRequest(
           return {
             ok: false,
             status: 400,
-            error: "INVALID_ATTACHMENT",
+            error: "INVALID_BASE64",
             details: [
               {
                 stage: "base64_decode",
@@ -892,7 +937,7 @@ function validateChatRequest(
         }
         const normalized: ChatAttachment = {
           type: att.type,
-          mime: mimeCheck.mime,
+          mime: mimeCheck.normalizedMime,
           data: cleanData,
         };
         if (typeof att.filename === "string" && att.filename.trim().length > 0) {
@@ -956,7 +1001,8 @@ function debugInspectAttachment(payload: unknown): {
   stage: "size_check" | "mime" | "base64_decode" | "ok";
   reason: string;
   cleanLength: number;
-  mime: string | null;
+  normalizedMime: string | null;
+  base64Valid: boolean;
 } {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return {
@@ -964,7 +1010,8 @@ function debugInspectAttachment(payload: unknown): {
       stage: "base64_decode",
       reason: "Request body must be a JSON object with an attachment field",
       cleanLength: 0,
-      mime: null,
+      normalizedMime: null,
+      base64Valid: false,
     };
   }
   const attRaw = (payload as Record<string, unknown>).attachment;
@@ -974,16 +1021,44 @@ function debugInspectAttachment(payload: unknown): {
       stage: "base64_decode",
       reason: "attachment must be an object",
       cleanLength: 0,
-      mime: null,
+      normalizedMime: null,
+      base64Valid: false,
     };
   }
   const att = attRaw as Record<string, unknown>;
   const rawType = typeof att.type === "string" ? att.type : "";
-  const rawMime = typeof att.mime === "string" ? att.mime.trim() : "";
+  const rawMime = typeof att.mime === "string" ? att.mime : "";
   const rawData = typeof att.data === "string" ? att.data : "";
+  const normalizedFallback = rawMime.trim().length > 0 ? normalizeMime(rawMime) : null;
   const cleanData = rawData ? sanitizeBase64(rawData) : "";
   const cleanLength = cleanData.length;
-  const fallbackMime = rawMime.length > 0 ? rawMime.toLowerCase() : null;
+
+  const isImage = rawType === "image" || rawType === "video_frame";
+  const maxBytesForType = isImage ? MAX_IMAGE_ATTACHMENT_BYTES : MAX_ATTACHMENTS_BYTES;
+  let base64Valid = false;
+  let base64Error = "data is empty after sanitization";
+  if (
+    typeof att.data === "string" &&
+    cleanLength > 0 &&
+    cleanLength <= maxBytesForType
+  ) {
+    try {
+      const decoded = atob(cleanData);
+      if (decoded.length > 0) {
+        base64Valid = true;
+        base64Error = "";
+      } else {
+        base64Error = "Decoded attachment data is empty";
+      }
+    } catch (err) {
+      base64Error =
+        err instanceof Error ? truncateAndRedact(err.message) : "Invalid base64 encoding";
+    }
+  } else if (cleanLength > maxBytesForType) {
+    base64Error = isImage
+      ? `Image attachment exceeds 1.5MB base64 limit (${bytesToMB(cleanLength)}MB)`
+      : `Attachment exceeds 4MB base64 limit (${bytesToMB(cleanLength)}MB)`;
+  }
 
   if (
     rawType !== "image" &&
@@ -996,7 +1071,8 @@ function debugInspectAttachment(payload: unknown): {
       stage: "mime",
       reason: 'type must be "image", "audio", "pdf", or "video_frame"',
       cleanLength,
-      mime: fallbackMime,
+      normalizedMime: normalizedFallback,
+      base64Valid,
     };
   }
   const mimeCheck = validateAttachmentMime(rawType, rawMime);
@@ -1006,7 +1082,8 @@ function debugInspectAttachment(payload: unknown): {
       stage: "mime",
       reason: mimeCheck.reason,
       cleanLength,
-      mime: mimeCheck.mime || null,
+      normalizedMime: mimeCheck.normalizedMime || null,
+      base64Valid,
     };
   }
   if (typeof att.data !== "string" || cleanLength === 0) {
@@ -1015,17 +1092,18 @@ function debugInspectAttachment(payload: unknown): {
       stage: "base64_decode",
       reason: "data is empty after sanitization",
       cleanLength: 0,
-      mime: mimeCheck.mime,
+      normalizedMime: mimeCheck.normalizedMime,
+      base64Valid: false,
     };
   }
-  const isImage = rawType === "image" || rawType === "video_frame";
   if (isImage && cleanLength > MAX_IMAGE_ATTACHMENT_BYTES) {
     return {
       valid: false,
       stage: "size_check",
       reason: `Image attachment exceeds 1.5MB base64 limit (${bytesToMB(cleanLength)}MB)`,
       cleanLength,
-      mime: mimeCheck.mime,
+      normalizedMime: mimeCheck.normalizedMime,
+      base64Valid: false,
     };
   }
   if (cleanLength > MAX_ATTACHMENTS_BYTES) {
@@ -1034,29 +1112,18 @@ function debugInspectAttachment(payload: unknown): {
       stage: "size_check",
       reason: `Attachment exceeds 4MB base64 limit (${bytesToMB(cleanLength)}MB)`,
       cleanLength,
-      mime: mimeCheck.mime,
+      normalizedMime: mimeCheck.normalizedMime,
+      base64Valid: false,
     };
   }
-  try {
-    const decoded = atob(cleanData);
-    if (decoded.length === 0) {
-      return {
-        valid: false,
-        stage: "base64_decode",
-        reason: "Decoded attachment data is empty",
-        cleanLength,
-        mime: mimeCheck.mime,
-      };
-    }
-  } catch (err) {
-    const reason =
-      err instanceof Error ? truncateAndRedact(err.message) : "Invalid base64 encoding";
+  if (!base64Valid) {
     return {
       valid: false,
       stage: "base64_decode",
-      reason,
+      reason: base64Error,
       cleanLength,
-      mime: mimeCheck.mime,
+      normalizedMime: mimeCheck.normalizedMime,
+      base64Valid: false,
     };
   }
   return {
@@ -1064,7 +1131,8 @@ function debugInspectAttachment(payload: unknown): {
     stage: "ok",
     reason: "Attachment is valid for Gemini multimodal requests",
     cleanLength,
-    mime: mimeCheck.mime,
+    normalizedMime: mimeCheck.normalizedMime,
+    base64Valid: true,
   };
 }
 
@@ -2699,7 +2767,8 @@ export default {
             stage: "size_check",
             reason: bodyResult.error,
             cleanLength: MAX_BODY_BYTES + 1,
-            mime: null,
+            normalizedMime: null,
+            base64Valid: false,
           },
           bodyResult.status,
         );
@@ -2714,7 +2783,8 @@ export default {
             stage: "base64_decode",
             reason: "Invalid JSON body",
             cleanLength: 0,
-            mime: null,
+            normalizedMime: null,
+            base64Valid: false,
           },
           400,
         );

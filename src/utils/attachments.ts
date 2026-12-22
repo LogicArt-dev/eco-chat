@@ -23,10 +23,9 @@ export interface ChatAttachment {
 
 export interface GatewayAttachment {
   type: AttachmentType;
-  name: string;
-  mimeType: string;
-  sizeBytes: number;
+  mime: string; // ALWAYS "image/jpeg" for images
   data: string; // pure standard base64 without prefix or URL-safe chars
+  filename: string;
 }
 
 export interface StoredAttachmentPreview {
@@ -49,7 +48,7 @@ const MAX_VIDEO_BYTES = 20 * 1024 * 1024;
 const VIDEO_FRAME_COUNT = 5;
 
 export const UNSUPPORTED_IMAGE_FORMAT_AR =
-  "صيغة الصورة غير مدعومة (HEIC). حوّلها إلى JPG أولًا.";
+  "صيغة الصورة غير مدعومة. حوّلها إلى JPG أولًا.";
 export const IMAGE_TOO_LARGE_AFTER_COMPRESS_AR =
   "الصورة كبيرة جدًا بعد الضغط. اختر صورة أصغر.";
 export const ATTACHMENTS_OVER_4MB_AR = "المرفقات أكبر من 4MB";
@@ -167,11 +166,16 @@ export function logAttachmentSendStats(attachments: readonly ChatAttachment[]): 
   for (const att of attachments) {
     if (att.type === "doc") continue;
     const pure = stripDataUrlPrefix(att.dataBase64);
-    console.log("[Attach]", {
-      mime: att.mimeType,
-      pureLength: pure.length,
-      prefixStripped: true,
-    });
+    const sizeMB = (pure.length / (1024 * 1024)).toFixed(2);
+    if (att.type === "image" || att.type === "video_frame") {
+      console.log(`[Image] original=${att.name} newMime=image/jpeg finalMB=${sizeMB}`);
+    } else {
+      console.log("[Attach]", {
+        mime: att.mimeType,
+        pureLength: pure.length,
+        prefixStripped: true,
+      });
+    }
   }
 }
 
@@ -182,12 +186,12 @@ export function sanitizeAttachmentsForGateway(
     .filter((a) => a.type !== "doc" && Boolean(a.dataBase64) && !a.error)
     .map((a) => {
       const data = stripDataUrlPrefix(a.dataBase64);
+      const mime = a.type === "image" || a.type === "video_frame" ? "image/jpeg" : a.mimeType;
       return {
         type: a.type,
-        name: a.name,
-        mimeType: a.mimeType,
-        sizeBytes: data.length,
+        mime,
         data,
+        filename: a.name,
       };
     })
     .filter((a) => isValidBase64(a.data));
@@ -255,7 +259,7 @@ async function decodeImageSource(file: File): Promise<DecodedDrawable> {
         cleanup: () => bitmap.close(),
       };
     } catch {
-      throw new Error(UNSUPPORTED_IMAGE_FORMAT_AR);
+      // Fall through to HTMLImageElement fallback
     }
   }
 
@@ -309,7 +313,7 @@ function renderToJpegDataUrl(
  * Aggressive client-side compression:
  * - HEIC/HEIF or createImageBitmap failure throws UNSUPPORTED_IMAGE_FORMAT_AR
  * - Pass 1: longest edge <= 1024px, JPEG quality 0.7
- * - Pass 2 (if pure base64 > 1.4MB): longest edge <= 768px, JPEG quality 0.6
+ * - Pass 2 (if pure base64 > 1.2MB): longest edge <= 768px, JPEG quality 0.6
  * - Final cap: 1.5MB pure base64 (attaches inline error blocking send)
  */
 async function compressImageAggressive(file: File): Promise<{

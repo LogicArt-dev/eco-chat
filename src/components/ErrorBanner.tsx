@@ -14,6 +14,9 @@ interface ErrorBannerProps {
 }
 
 function formatErrorDetailLine(item: GatewayErrorDetail): string {
+  if (item.stage && item.mime && item.reason) {
+    return `${item.stage} • ${item.mime} • ${item.reason}`;
+  }
   if (item.field && item.reason) {
     return `${item.field} • ${item.reason}`;
   }

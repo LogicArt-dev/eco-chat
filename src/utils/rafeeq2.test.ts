@@ -195,8 +195,14 @@ test("attachments base64 stripping, message composing, and limits", () => {
 
   const gw = sanitizeAttachmentsForGateway(atts);
   assert.equal(gw.length, 2);
+  assert.equal(gw[0].type, "image");
+  assert.equal(gw[0].mime, "image/jpeg");
   assert.equal(gw[0].data, validImgB64);
+  assert.equal(gw[0].filename, "shot.png");
+  assert.equal(gw[1].type, "video_frame");
+  assert.equal(gw[1].mime, "image/jpeg");
   assert.equal(gw[1].data, validFrameB64);
+  assert.equal(gw[1].filename, "clip.mp4 #1");
 
   const composed = composeMessageWithAttachments("انظر المرفقات", atts);
   assert.ok(composed.includes("📄 notes.txt:"));
@@ -256,6 +262,7 @@ test("error banner payload expands details for 400/413/503, handles all detail s
         error: "bad payload",
         details: [
           { stage: "image_decode", httpStatus: status, message: "Invalid base64" },
+          { stage: "mime_check", mime: "image/heic", reason: "unsupported mime" },
           { field: "attachments[0].data", reason: "must not start with data:" },
           { stage: "gateway_validate", reason: "too large" },
         ],
@@ -265,9 +272,10 @@ test("error banner payload expands details for 400/413/503, handles all detail s
     );
     assert.equal(err.httpStatus, status);
     assert.equal(err.expandDetails, true);
-    assert.equal(err.details?.length, 3);
-    assert.equal(err.details?.[1].field, "attachments[0].data");
-    assert.equal(err.details?.[2].reason, "too large");
+    assert.equal(err.details?.length, 4);
+    assert.equal(err.details?.[1].mime, "image/heic");
+    assert.equal(err.details?.[2].field, "attachments[0].data");
+    assert.equal(err.details?.[3].reason, "too large");
     assert.ok(err.rawBody);
   }
 

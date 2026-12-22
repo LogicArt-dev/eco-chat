@@ -41,6 +41,7 @@ export interface ChatSessionMeta {
 export interface GatewayErrorDetail {
   provider: string;
   stage?: string;
+  mime?: string;
   field?: string;
   reason?: string;
   httpStatus: number;
@@ -381,12 +382,14 @@ export function parseGatewayErrorPayload(
       const d = item as Record<string, unknown>;
       const provider = typeof d.provider === "string" && d.provider ? d.provider : "unknown";
       const stage = typeof d.stage === "string" && d.stage ? d.stage : undefined;
+      const mime = typeof d.mime === "string" && d.mime ? d.mime : undefined;
       const field = typeof d.field === "string" && d.field ? d.field : undefined;
       const reason = typeof d.reason === "string" && d.reason ? d.reason : undefined;
       const message = typeof d.message === "string" ? d.message : "";
       parsedDetails.push({
         provider,
         ...(stage ? { stage } : {}),
+        ...(mime ? { mime } : {}),
         ...(field ? { field } : {}),
         ...(reason ? { reason } : {}),
         httpStatus:
