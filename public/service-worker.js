@@ -1,5 +1,5 @@
 /* رفيق Rafeeq — Service Worker (production only) */
-const CACHE_NAME = "rafeeq-ai-v3";
+const CACHE_NAME = "rafeeq-ai-v4";
 const GATEWAY_ORIGIN = "https://eco-gateway.logicart.workers.dev";
 const APP_SHELL = [
   "/",
@@ -42,10 +42,12 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(request.url);
 
-  // NEVER cache gateway API calls
+  // NEVER cache gateway API calls or /bus/* relay endpoints
   if (
     url.origin === GATEWAY_ORIGIN ||
-    url.href.startsWith("https://eco-gateway.logicart.workers.dev/")
+    url.href.startsWith("https://eco-gateway.logicart.workers.dev/") ||
+    url.pathname === "/bus" ||
+    url.pathname.startsWith("/bus/")
   ) {
     return;
   }
