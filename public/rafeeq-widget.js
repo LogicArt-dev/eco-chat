@@ -11,6 +11,8 @@
   const appAttr = ((currentScript && currentScript.getAttribute("data-app")) || "logicart").trim();
   const langAttr =
     currentScript && currentScript.getAttribute("data-lang") === "en" ? "en" : "ar";
+  const themeAttr =
+    (currentScript && currentScript.getAttribute("data-theme")) || "dark";
   const baseAttr =
     (currentScript && currentScript.getAttribute("data-base")) ||
     "https://eco-chat.logicart.workers.dev";
@@ -100,9 +102,10 @@
     BASE +
     "/?app=" +
     encodeURIComponent(appAttr) +
+    "&embed=1&theme=" +
+    encodeURIComponent(themeAttr) +
     "&lang=" +
-    encodeURIComponent(langAttr) +
-    "&embed=1";
+    encodeURIComponent(langAttr);
 
   sheet.appendChild(bar);
   sheet.appendChild(frame);

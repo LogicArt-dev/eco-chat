@@ -11,7 +11,7 @@
     "preview": "vite preview",
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/utils/chat.test.ts src/utils/markdown.test.ts src/utils/rafeeq2.test.ts",
+    "test": "tsx --test src/utils/chat.test.ts src/utils/markdown.test.ts src/utils/rafeeq2.test.ts src/utils/appsLoader.test.ts",
     "cap:sync": "npm run build && npx cap sync android",
     "clean": "rm -rf dist"
   },

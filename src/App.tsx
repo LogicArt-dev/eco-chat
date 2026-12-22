@@ -3,9 +3,9 @@ import {
   APP_CONFIG,
   DEFAULT_APP_ID,
   FALLBACK_APP_ID,
-  loadAppsRegistry,
   type AppsRegistry,
 } from "./appConfig";
+import { loadApps, resolveAppConfig } from "./lib/appsLoader";
 import { ChatHeader } from "./components/ChatHeader";
 import { Composer } from "./components/Composer";
 import { ErrorBanner } from "./components/ErrorBanner";
@@ -200,10 +200,10 @@ export function App() {
     };
   }, []);
 
-  // Runtime fetch /apps.json once and merge with built-in defaults
+  // Runtime fetch /apps.json once (cache: no-store) and merge with built-in defaults
   useEffect(() => {
     let active = true;
-    void loadAppsRegistry().then((merged) => {
+    void loadApps().then((merged) => {
       if (!active) return;
       setRegistry(merged);
       setRegistryLoaded(true);
@@ -247,8 +247,7 @@ export function App() {
     urlParams.appStatus === "unknown" && isExplicitApp
       ? FALLBACK_APP_ID
       : resolveAppId(activeSession?.appId ?? initialAppId, registry, fallbackTarget);
-  const activeAppConfig =
-    registry[activeAppId] ?? registry[FALLBACK_APP_ID] ?? APP_CONFIG[DEFAULT_APP_ID];
+  const activeAppConfig = resolveAppConfig(activeAppId, registry).config;
 
   // Reliably sync Logic/Art mode, language, and direction on <html>
   useEffect(() => {

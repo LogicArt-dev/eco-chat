@@ -575,6 +575,32 @@ a:focus-visible {
   border-bottom: 1px solid var(--border-soft);
 }
 
+.workspace-embed .chat-header {
+  height: 48px;
+  gap: 8px;
+  padding-inline: 10px;
+}
+
+.workspace-embed .header-logo {
+  width: 26px;
+  height: 26px;
+}
+
+.workspace-embed .header-title {
+  font-size: 0.92rem;
+}
+
+.workspace-embed .chat-header .icon-btn {
+  width: 32px;
+  height: 32px;
+}
+
+.workspace-embed .mode-pill-btn {
+  min-height: 28px;
+  padding-inline: 8px;
+  font-size: 0.72rem;
+}
+
 .header-start,
 .header-end {
   display: flex;

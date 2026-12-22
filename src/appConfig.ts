@@ -1,5 +1,10 @@
 export type AppConfig = {
+  id?: string;
   name: string;
+  nameAr?: string;
+  nameEn?: string;
+  category?: string;
+  safeMode?: string;
   welcome: string;
   systemPrompt: string;
   accent?: string;
@@ -8,6 +13,10 @@ export type AppConfig = {
 
 export type RemoteAppEntry = AppConfig & {
   id: string;
+};
+
+export const APP_ALIASES: Record<string, string> = {
+  logicart: "rafeeq",
 };
 
 export type AppsRegistry = Record<string, AppConfig>;
@@ -127,10 +136,17 @@ function isSafeAppId(id: string): boolean {
   return Boolean(id) && !UNSAFE_KEYS.has(id);
 }
 
-function normalizeAppEntry(raw: unknown, existing?: AppConfig): AppConfig | null {
+function normalizeAppEntry(raw: unknown, existing?: AppConfig, id?: string): AppConfig | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
-  const name = typeof r.name === "string" && r.name.trim() ? r.name.trim() : existing?.name;
+  const nameAr =
+    typeof r.nameAr === "string" && r.nameAr.trim() ? r.nameAr.trim() : existing?.nameAr;
+  const nameEn =
+    typeof r.nameEn === "string" && r.nameEn.trim() ? r.nameEn.trim() : existing?.nameEn;
+  const name =
+    typeof r.name === "string" && r.name.trim()
+      ? r.name.trim()
+      : nameAr ?? existing?.name ?? nameEn;
   const welcome =
     typeof r.welcome === "string" && r.welcome.trim() ? r.welcome.trim() : existing?.welcome;
   const systemPrompt =
@@ -140,14 +156,25 @@ function normalizeAppEntry(raw: unknown, existing?: AppConfig): AppConfig | null
 
   if (!name || !welcome || !systemPrompt) return null;
 
+  const category =
+    typeof r.category === "string" && r.category.trim() ? r.category.trim() : existing?.category;
+  const safeMode =
+    typeof r.safeMode === "string" && r.safeMode.trim() ? r.safeMode.trim() : existing?.safeMode;
   const accent =
     typeof r.accent === "string" && r.accent.trim() ? r.accent.trim() : existing?.accent;
   const suggestions = Array.isArray(r.suggestions)
     ? r.suggestions.filter((s): s is string => typeof s === "string" && s.trim().length > 0)
     : existing?.suggestions;
+  const resolvedId =
+    typeof r.id === "string" && r.id.trim() ? r.id.trim() : id ?? existing?.id;
 
   return {
+    ...(resolvedId ? { id: resolvedId } : {}),
     name,
+    ...(nameAr ? { nameAr } : {}),
+    ...(nameEn ? { nameEn } : {}),
+    ...(category ? { category } : {}),
+    ...(safeMode ? { safeMode } : {}),
     welcome,
     systemPrompt,
     ...(accent ? { accent } : {}),
@@ -155,36 +182,52 @@ function normalizeAppEntry(raw: unknown, existing?: AppConfig): AppConfig | null
   };
 }
 
+function unwrapAppsContainer(raw: unknown): unknown {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const r = raw as Record<string, unknown>;
+    if (r.apps && typeof r.apps === "object") {
+      return r.apps;
+    }
+  }
+  return raw;
+}
+
 /**
- * Safely merges a parsed /apps.json payload (array or map) onto the built-in registry.
+ * Safely merges a parsed /apps.json payload (versioned `{ apps: {...} }`, map, or array)
+ * onto the built-in registry.
  */
 export function mergeAppsRegistry(base: AppsRegistry, raw: unknown): AppsRegistry {
   const merged: AppsRegistry = { ...base };
+  const source = unwrapAppsContainer(raw);
 
-  if (Array.isArray(raw)) {
-    for (const item of raw) {
+  if (Array.isArray(source)) {
+    for (const item of source) {
       if (!item || typeof item !== "object") continue;
       const r = item as Record<string, unknown>;
       const id = typeof r.id === "string" ? r.id.trim() : "";
       if (!isSafeAppId(id)) continue;
       const existing = Object.prototype.hasOwnProperty.call(merged, id) ? merged[id] : undefined;
-      const normalized = normalizeAppEntry(r, existing);
+      const normalized = normalizeAppEntry(r, existing, id);
       if (normalized) {
         merged[id] = normalized;
       }
     }
-    return merged;
-  }
-
-  if (raw && typeof raw === "object") {
-    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+  } else if (source && typeof source === "object") {
+    for (const [key, value] of Object.entries(source as Record<string, unknown>)) {
       const id = key.trim();
       if (!isSafeAppId(id)) continue;
       const existing = Object.prototype.hasOwnProperty.call(merged, id) ? merged[id] : undefined;
-      const normalized = normalizeAppEntry(value, existing);
+      const normalized = normalizeAppEntry(value, existing, id);
       if (normalized) {
         merged[id] = normalized;
       }
+    }
+  }
+
+  // Keep aliases synced (e.g., "logicart" <-> "rafeeq")
+  for (const [alias, target] of Object.entries(APP_ALIASES)) {
+    if (Object.prototype.hasOwnProperty.call(merged, target) && !Object.prototype.hasOwnProperty.call(merged, alias)) {
+      merged[alias] = { ...merged[target] };
     }
   }
 
@@ -217,7 +260,7 @@ export async function loadAppsRegistry(url = "/apps.json"): Promise<AppsRegistry
 
   inflightRegistryPromise = (async () => {
     try {
-      const response = await fetch(url, { cache: "no-cache" });
+      const response = await fetch(url, { cache: "no-store" });
       if (!response.ok) {
         cachedRegistry = { ...APP_CONFIG };
         return cachedRegistry;
