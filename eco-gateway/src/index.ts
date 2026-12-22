@@ -117,8 +117,8 @@ interface ProviderErrorDetail {
   provider?: ProviderName;
   stage?: string;
   httpStatus?: number;
-  geminiErrorCode?: number | string;
-  geminiErrorStatus?: string;
+  geminiCode?: number | string;
+  geminiStatus?: string;
   errorName?: string;
   errorMessage?: string;
   index?: number;
@@ -141,8 +141,8 @@ interface UpstreamCallError {
   status: number;
   message: string;
   stage?: string;
-  geminiErrorCode?: number | string;
-  geminiErrorStatus?: string;
+  geminiCode?: number | string;
+  geminiStatus?: string;
   errorName?: string;
   errorMessage?: string;
 }
@@ -273,11 +273,9 @@ const PROVIDER_ORDER: readonly ProviderName[] = [
 ];
 
 const TEST_PROMPT = "قل: تم الاتصال بنجاح";
-const MAX_BODY_BYTES = 6 * 1024 * 1024;
-const MAX_IMAGE_ATTACHMENT_BYTES = 2 * 1024 * 1024;
-const MAX_ATTACHMENTS_BYTES = 5 * 1024 * 1024;
-const MIN_BASE64_LENGTH = 100;
-const BASE64_REGEX = /^[A-Za-z0-9+/]+={0,2}$/;
+const MAX_BODY_BYTES = 5 * 1024 * 1024;
+const MAX_IMAGE_ATTACHMENT_BYTES = Math.floor(1.5 * 1024 * 1024);
+const MAX_ATTACHMENTS_BYTES = 4 * 1024 * 1024;
 const MAX_IP_REQUESTS_PER_MIN = 100;
 const MAX_APP_REQUESTS_PER_MIN = 120;
 const RATE_LIMIT_WINDOW_MS = 60 * 1000;
@@ -287,13 +285,28 @@ const OPENROUTER_MODEL_COOLDOWN_MS = 30 * 1000;
 const INVALID_COOLDOWN_MS = 60 * 60 * 1000;
 const UPSTREAM_TIMEOUT_MS = 25000;
 const MULTIMODAL_TIMEOUT_MS = 45000;
-const ERROR_MESSAGE_MAX_LEN = 200;
-const FETCH_ERROR_MAX_LEN = 150;
+const ERROR_MESSAGE_MAX_LEN = 300;
+const FETCH_ERROR_MAX_LEN = 300;
 const GEMINI_MAX_OUTPUT_TOKENS = 800;
 const GEMINI_MULTIMODAL_MAX_OUTPUT_TOKENS = 1500;
 const GEMINI_TEMPERATURE = 0.7;
 const OPENROUTER_REFERER = "https://eco-chat.logicart.workers.dev";
 const OPENROUTER_TITLE = "EcoEcosystem";
+
+const ALLOWED_IMAGE_MIMES = new Set<string>([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+]);
+const ALLOWED_AUDIO_MIMES = new Set<string>([
+  "audio/mpeg",
+  "audio/mp3",
+  "audio/wav",
+  "audio/webm",
+  "audio/mp4",
+]);
+const ALLOWED_PDF_MIMES = new Set<string>(["application/pdf"]);
 
 const CORS_HEADERS: Readonly<Record<string, string>> = {
   "Access-Control-Allow-Origin": "*",
@@ -307,6 +320,13 @@ const GEMINI_PREFERRED_MODELS = [
   "gemini-2.0-flash",
   "gemini-1.5-flash-8b",
   "gemini-1.5-flash",
+] as const;
+
+const GEMINI_VISION_PREFERRED_MODELS = [
+  "gemini-2.0-flash",
+  "gemini-1.5-flash",
+  "gemini-2.5-flash",
+  "gemini-2.5-flash-lite",
 ] as const;
 
 const GROQ_PREFERRED_MODELS = [
@@ -436,9 +456,9 @@ function redactSecrets(input: unknown, extraSecrets?: readonly string[]): string
     .replace(/Bearer\s+[^\s"',;)]+/gi, "Bearer [REDACTED]")
     .replace(
       /data:[^;\s]+;base64,([A-Za-z0-9+/=_-]+)/gi,
-      (_match, b64: string) => `<base64:${b64.length}b>`,
+      (_match, b64: string) => `<base64:${b64.length}bytes>`,
     )
-    .replace(/[A-Za-z0-9+/=]{100,}/g, (match) => `<base64:${match.length}b>`);
+    .replace(/[A-Za-z0-9+/=]{100,}/g, (match) => `<base64:${match.length}bytes>`);
 }
 
 function truncateAndRedact(
@@ -571,22 +591,64 @@ function bytesToMB(bytes: number): number {
   return Number((bytes / (1024 * 1024)).toFixed(2));
 }
 
-function readDataUrlMime(rawData: string): string | null {
-  const match = rawData.trim().match(/^data:([^;]+);base64,/i);
-  return match ? match[1].trim().toLowerCase() : null;
+function sanitizeBase64(rawData: string): string {
+  let cleaned = rawData.trim();
+  if (cleaned.toLowerCase().startsWith("data:")) {
+    const commaIdx = cleaned.indexOf(",");
+    cleaned = commaIdx >= 0 ? cleaned.slice(commaIdx + 1) : "";
+  }
+  cleaned = cleaned.replace(/\s+/g, "");
+  cleaned = cleaned.replace(/-/g, "+").replace(/_/g, "/");
+  while (cleaned.length % 4 !== 0) {
+    cleaned += "=";
+  }
+  return cleaned;
 }
 
-function isAllowedAttachmentMime(mime: string): boolean {
-  const lower = mime.trim().toLowerCase();
-  return (
-    lower.startsWith("image/") ||
-    lower.startsWith("audio/") ||
-    lower === "application/pdf"
-  );
-}
-
-function stripDataUrlPrefix(rawData: string): string {
-  return rawData.trim().replace(/^data:[^;]+;base64,/i, "").trim();
+function validateAttachmentMime(
+  type: AttachmentType,
+  rawMime: string,
+): { ok: true; mime: string } | { ok: false; mime: string; reason: string } {
+  const lower = rawMime.trim().toLowerCase();
+  if (lower.length === 0) {
+    return { ok: false, mime: "", reason: "unsupported mime: (empty)" };
+  }
+  if (lower === "image/heic" || lower === "image/heif") {
+    return {
+      ok: false,
+      mime: lower,
+      reason:
+        "HEIC_UNSUPPORTED: Gemini inline_data does not reliably accept HEIC/HEIF images. Please convert to image/jpeg on the frontend.",
+    };
+  }
+  if (type === "image") {
+    if (ALLOWED_IMAGE_MIMES.has(lower)) {
+      return { ok: true, mime: lower };
+    }
+    return { ok: false, mime: lower, reason: `unsupported mime: ${lower}` };
+  }
+  if (type === "video_frame") {
+    if (lower.startsWith("video/")) {
+      return { ok: true, mime: "image/jpeg" };
+    }
+    if (ALLOWED_IMAGE_MIMES.has(lower)) {
+      return { ok: true, mime: lower };
+    }
+    return { ok: false, mime: lower, reason: `unsupported mime: ${lower}` };
+  }
+  if (type === "audio") {
+    if (ALLOWED_AUDIO_MIMES.has(lower)) {
+      return { ok: true, mime: lower };
+    }
+    return { ok: false, mime: lower, reason: `unsupported mime: ${lower}` };
+  }
+  if (type === "pdf") {
+    if (ALLOWED_PDF_MIMES.has(lower)) {
+      return { ok: true, mime: lower };
+    }
+    return { ok: false, mime: lower, reason: `unsupported mime: ${lower}` };
+  }
+  return { ok: false, mime: lower, reason: `unsupported mime: ${lower}` };
 }
 
 function payloadTooLargeResponse(
@@ -713,37 +775,19 @@ function validateChatRequest(
             ],
           };
         }
-        const rawMime = typeof att.mime === "string" ? att.mime.trim() : "";
-        if (rawMime.length === 0) {
+        const rawMime = typeof att.mime === "string" ? att.mime : "";
+        const mimeCheck = validateAttachmentMime(att.type, rawMime);
+        if (!mimeCheck.ok) {
           return {
             ok: false,
             status: 400,
             error: "INVALID_ATTACHMENT",
             details: [
               {
-                stage: "validation",
+                stage: "mime",
                 index: i,
                 field: "mime",
-                reason: "mime must be a non-empty string",
-              },
-            ],
-          };
-        }
-        const effectiveMime =
-          att.type === "video_frame" && rawMime.toLowerCase().startsWith("video/")
-            ? "image/jpeg"
-            : rawMime;
-        if (!isAllowedAttachmentMime(effectiveMime)) {
-          return {
-            ok: false,
-            status: 400,
-            error: "INVALID_ATTACHMENT",
-            details: [
-              {
-                stage: "validation",
-                index: i,
-                field: "mime",
-                reason: 'mime must start with "image/" or "audio/" or equal "application/pdf"',
+                reason: mimeCheck.reason,
               },
             ],
           };
@@ -755,7 +799,7 @@ function validateChatRequest(
             error: "INVALID_ATTACHMENT",
             details: [
               {
-                stage: "validation",
+                stage: "base64_decode",
                 index: i,
                 field: "data",
                 reason: "data must be a base64 string",
@@ -763,25 +807,25 @@ function validateChatRequest(
             ],
           };
         }
-        const cleanedData = stripDataUrlPrefix(att.data);
-        if (cleanedData.length === 0) {
+        const cleanData = sanitizeBase64(att.data);
+        if (cleanData.length === 0) {
           return {
             ok: false,
             status: 400,
             error: "INVALID_ATTACHMENT",
             details: [
               {
-                stage: "validation",
+                stage: "base64_decode",
                 index: i,
                 field: "data",
-                reason: "data is empty after stripping data: prefix",
+                reason: "data is empty after sanitization",
               },
             ],
           };
         }
         if (
           (att.type === "image" || att.type === "video_frame") &&
-          cleanedData.length > MAX_IMAGE_ATTACHMENT_BYTES
+          cleanData.length > MAX_IMAGE_ATTACHMENT_BYTES
         ) {
           return {
             ok: false,
@@ -790,15 +834,13 @@ function validateChatRequest(
             details: [
               {
                 stage: "size_check",
-                index: i,
-                maxMB: 2,
-                receivedMB: bytesToMB(cleanedData.length),
-                reason: "Image attachment exceeds 2MB base64 limit",
+                maxMB: 1.5,
+                receivedMB: bytesToMB(cleanData.length),
               },
             ],
           };
         }
-        totalBase64Bytes += cleanedData.length;
+        totalBase64Bytes += cleanData.length;
         if (totalBase64Bytes > MAX_ATTACHMENTS_BYTES) {
           return {
             ok: false,
@@ -807,48 +849,51 @@ function validateChatRequest(
             details: [
               {
                 stage: "size_check",
-                index: i,
-                maxMB: 5,
+                maxMB: 4,
                 receivedMB: bytesToMB(totalBase64Bytes),
-                reason: "Total attachments exceed 5MB base64 limit",
               },
             ],
           };
         }
-        if (cleanedData.length < MIN_BASE64_LENGTH) {
+        let decoded: string;
+        try {
+          decoded = atob(cleanData);
+        } catch (err) {
+          const reason =
+            err instanceof Error ? truncateAndRedact(err.message) : "Invalid base64 encoding";
           return {
             ok: false,
             status: 400,
             error: "INVALID_ATTACHMENT",
             details: [
               {
-                stage: "validation",
+                stage: "base64_decode",
                 index: i,
                 field: "data",
-                reason: `data is too short (${cleanedData.length} chars; minimum is ${MIN_BASE64_LENGTH})`,
+                reason,
               },
             ],
           };
         }
-        if (!BASE64_REGEX.test(cleanedData)) {
+        if (decoded.length === 0) {
           return {
             ok: false,
             status: 400,
             error: "INVALID_ATTACHMENT",
             details: [
               {
-                stage: "validation",
+                stage: "base64_decode",
                 index: i,
                 field: "data",
-                reason: `data contains invalid base64 characters (<base64:${cleanedData.length}b>)`,
+                reason: "Decoded attachment data is empty",
               },
             ],
           };
         }
         const normalized: ChatAttachment = {
           type: att.type,
-          mime: att.type === "video_frame" ? "image/jpeg" : effectiveMime,
-          data: cleanedData,
+          mime: mimeCheck.mime,
+          data: cleanData,
         };
         if (typeof att.filename === "string" && att.filename.trim().length > 0) {
           normalized.filename = att.filename.trim();
@@ -908,71 +953,38 @@ function validateChatRequest(
 
 function debugInspectAttachment(payload: unknown): {
   valid: boolean;
-  stage: "size" | "mime" | "base64" | "ok";
+  stage: "size_check" | "mime" | "base64_decode" | "ok";
   reason: string;
-  sizeBytes: number;
-  mimeDetected: string | null;
-  base64Valid: boolean;
-  estimatedMB: number;
+  cleanLength: number;
+  mime: string | null;
 } {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return {
       valid: false,
-      stage: "base64",
+      stage: "base64_decode",
       reason: "Request body must be a JSON object with an attachment field",
-      sizeBytes: 0,
-      mimeDetected: null,
-      base64Valid: false,
-      estimatedMB: 0,
+      cleanLength: 0,
+      mime: null,
     };
   }
   const attRaw = (payload as Record<string, unknown>).attachment;
   if (!attRaw || typeof attRaw !== "object" || Array.isArray(attRaw)) {
     return {
       valid: false,
-      stage: "base64",
+      stage: "base64_decode",
       reason: "attachment must be an object",
-      sizeBytes: 0,
-      mimeDetected: null,
-      base64Valid: false,
-      estimatedMB: 0,
+      cleanLength: 0,
+      mime: null,
     };
   }
   const att = attRaw as Record<string, unknown>;
   const rawType = typeof att.type === "string" ? att.type : "";
   const rawMime = typeof att.mime === "string" ? att.mime.trim() : "";
   const rawData = typeof att.data === "string" ? att.data : "";
-  const detectedPrefixMime = rawData ? readDataUrlMime(rawData) : null;
-  const cleanedData = rawData ? stripDataUrlPrefix(rawData) : "";
-  const sizeBytes = cleanedData.length;
-  const estimatedMB = bytesToMB(sizeBytes);
-  const mimeDetected = detectedPrefixMime || (rawMime.length > 0 ? rawMime.toLowerCase() : null);
-  const base64Valid =
-    cleanedData.length >= MIN_BASE64_LENGTH && BASE64_REGEX.test(cleanedData);
+  const cleanData = rawData ? sanitizeBase64(rawData) : "";
+  const cleanLength = cleanData.length;
+  const fallbackMime = rawMime.length > 0 ? rawMime.toLowerCase() : null;
 
-  const isImage = rawType === "image" || rawType === "video_frame";
-  if (isImage && sizeBytes > MAX_IMAGE_ATTACHMENT_BYTES) {
-    return {
-      valid: false,
-      stage: "size",
-      reason: `Image attachment exceeds 2MB base64 limit (${estimatedMB}MB)`,
-      sizeBytes,
-      mimeDetected,
-      base64Valid: false,
-      estimatedMB,
-    };
-  }
-  if (sizeBytes > MAX_ATTACHMENTS_BYTES) {
-    return {
-      valid: false,
-      stage: "size",
-      reason: `Attachment exceeds 5MB base64 limit (${estimatedMB}MB)`,
-      sizeBytes,
-      mimeDetected,
-      base64Valid: false,
-      estimatedMB,
-    };
-  }
   if (
     rawType !== "image" &&
     rawType !== "audio" &&
@@ -983,68 +995,76 @@ function debugInspectAttachment(payload: unknown): {
       valid: false,
       stage: "mime",
       reason: 'type must be "image", "audio", "pdf", or "video_frame"',
-      sizeBytes,
-      mimeDetected,
-      base64Valid,
-      estimatedMB,
+      cleanLength,
+      mime: fallbackMime,
     };
   }
-  const effectiveMime =
-    rawType === "video_frame" && rawMime.toLowerCase().startsWith("video/")
-      ? "image/jpeg"
-      : rawMime;
-  if (!effectiveMime || !isAllowedAttachmentMime(effectiveMime)) {
+  const mimeCheck = validateAttachmentMime(rawType, rawMime);
+  if (!mimeCheck.ok) {
     return {
       valid: false,
       stage: "mime",
-      reason: 'mime must start with "image/" or "audio/" or equal "application/pdf"',
-      sizeBytes,
-      mimeDetected,
-      base64Valid,
-      estimatedMB,
+      reason: mimeCheck.reason,
+      cleanLength,
+      mime: mimeCheck.mime || null,
     };
   }
-  if (cleanedData.length === 0) {
+  if (typeof att.data !== "string" || cleanLength === 0) {
     return {
       valid: false,
-      stage: "base64",
-      reason: "data is empty after stripping data: prefix",
-      sizeBytes: 0,
-      mimeDetected,
-      base64Valid: false,
-      estimatedMB: 0,
+      stage: "base64_decode",
+      reason: "data is empty after sanitization",
+      cleanLength: 0,
+      mime: mimeCheck.mime,
     };
   }
-  if (cleanedData.length < MIN_BASE64_LENGTH) {
+  const isImage = rawType === "image" || rawType === "video_frame";
+  if (isImage && cleanLength > MAX_IMAGE_ATTACHMENT_BYTES) {
     return {
       valid: false,
-      stage: "base64",
-      reason: `data is too short (${cleanedData.length} chars; minimum is ${MIN_BASE64_LENGTH})`,
-      sizeBytes,
-      mimeDetected,
-      base64Valid: false,
-      estimatedMB,
+      stage: "size_check",
+      reason: `Image attachment exceeds 1.5MB base64 limit (${bytesToMB(cleanLength)}MB)`,
+      cleanLength,
+      mime: mimeCheck.mime,
     };
   }
-  if (!BASE64_REGEX.test(cleanedData)) {
+  if (cleanLength > MAX_ATTACHMENTS_BYTES) {
     return {
       valid: false,
-      stage: "base64",
-      reason: `data contains invalid base64 characters (<base64:${sizeBytes}b>)`,
-      sizeBytes,
-      mimeDetected,
-      base64Valid: false,
-      estimatedMB,
+      stage: "size_check",
+      reason: `Attachment exceeds 4MB base64 limit (${bytesToMB(cleanLength)}MB)`,
+      cleanLength,
+      mime: mimeCheck.mime,
+    };
+  }
+  try {
+    const decoded = atob(cleanData);
+    if (decoded.length === 0) {
+      return {
+        valid: false,
+        stage: "base64_decode",
+        reason: "Decoded attachment data is empty",
+        cleanLength,
+        mime: mimeCheck.mime,
+      };
+    }
+  } catch (err) {
+    const reason =
+      err instanceof Error ? truncateAndRedact(err.message) : "Invalid base64 encoding";
+    return {
+      valid: false,
+      stage: "base64_decode",
+      reason,
+      cleanLength,
+      mime: mimeCheck.mime,
     };
   }
   return {
     valid: true,
     stage: "ok",
     reason: "Attachment is valid for Gemini multimodal requests",
-    sizeBytes,
-    mimeDetected,
-    base64Valid: true,
-    estimatedMB,
+    cleanLength,
+    mime: mimeCheck.mime,
   };
 }
 
@@ -1121,31 +1141,10 @@ function isDisallowedGeminiModel(id: string): boolean {
   );
 }
 
-function pickGeminiModels(payload: unknown): string[] {
-  const models = extractArrayField<GeminiModelEntry>(payload, "models");
-  const candidates: string[] = [];
-  for (const model of models) {
-    if (
-      !model ||
-      typeof model.name !== "string" ||
-      !Array.isArray(model.supportedGenerationMethods) ||
-      !model.supportedGenerationMethods.includes("generateContent")
-    ) {
-      continue;
-    }
-    const normalized = model.name.replace(/^models\//, "").trim();
-    if (
-      normalized.length > 0 &&
-      !isDisallowedGeminiModel(normalized) &&
-      !candidates.includes(normalized)
-    ) {
-      candidates.push(normalized);
-    }
-  }
-  if (candidates.length === 0) return [];
+function orderGeminiModels(candidates: readonly string[], preferred: readonly string[]): string[] {
   const ordered: string[] = [];
-  for (const preferred of GEMINI_PREFERRED_MODELS) {
-    if (candidates.includes(preferred)) ordered.push(preferred);
+  for (const name of preferred) {
+    if (candidates.includes(name) && !ordered.includes(name)) ordered.push(name);
   }
   const nonSpecialized = (id: string): boolean => {
     const lower = id.toLowerCase();
@@ -1168,6 +1167,31 @@ function pickGeminiModels(payload: unknown): string[] {
     }
   }
   return ordered;
+}
+
+function pickGeminiModels(payload: unknown): string[] {
+  const models = extractArrayField<GeminiModelEntry>(payload, "models");
+  const candidates: string[] = [];
+  for (const model of models) {
+    if (
+      !model ||
+      typeof model.name !== "string" ||
+      !Array.isArray(model.supportedGenerationMethods) ||
+      !model.supportedGenerationMethods.includes("generateContent")
+    ) {
+      continue;
+    }
+    const normalized = model.name.replace(/^models\//, "").trim();
+    if (
+      normalized.length > 0 &&
+      !isDisallowedGeminiModel(normalized) &&
+      !candidates.includes(normalized)
+    ) {
+      candidates.push(normalized);
+    }
+  }
+  if (candidates.length === 0) return [];
+  return orderGeminiModels(candidates, GEMINI_PREFERRED_MODELS);
 }
 
 function extractActiveIds(payload: unknown): string[] {
@@ -1520,8 +1544,8 @@ function parseGeminiApiError(
   status: number,
   allSecrets: readonly string[],
 ): {
-  geminiErrorCode?: number | string;
-  geminiErrorStatus?: string;
+  geminiCode?: number | string;
+  geminiStatus?: string;
   message: string;
 } {
   try {
@@ -1534,24 +1558,24 @@ function parseGeminiApiError(
     };
     if (parsed && parsed.error && typeof parsed.error === "object") {
       const out: {
-        geminiErrorCode?: number | string;
-        geminiErrorStatus?: string;
+        geminiCode?: number | string;
+        geminiStatus?: string;
         message: string;
       } = {
         message: truncateAndRedact(
-          parsed.error.message || `HTTP ${status}`,
+          parsed.error.message || "",
           allSecrets,
-          200,
+          ERROR_MESSAGE_MAX_LEN,
         ),
       };
       if (
         typeof parsed.error.code === "number" ||
         typeof parsed.error.code === "string"
       ) {
-        out.geminiErrorCode = parsed.error.code;
+        out.geminiCode = parsed.error.code;
       }
       if (typeof parsed.error.status === "string" && parsed.error.status.length > 0) {
-        out.geminiErrorStatus = parsed.error.status;
+        out.geminiStatus = parsed.error.status;
       }
       return out;
     }
@@ -1559,7 +1583,9 @@ function parseGeminiApiError(
     // Non-JSON error body; fall through.
   }
   return {
-    message: truncateAndRedact(rawText || `HTTP ${status}`, allSecrets, 200) || `HTTP ${status}`,
+    message:
+      truncateAndRedact(rawText || `HTTP ${status}`, allSecrets, ERROR_MESSAGE_MAX_LEN) ||
+      `HTTP ${status}`,
   };
 }
 
@@ -1571,11 +1597,11 @@ function formatCompletionErrorDetail(
   const detail: ProviderErrorDetail = {
     provider,
     httpStatus: err.status,
-    message: truncateAndRedact(err.message, allSecrets, 200),
+    message: truncateAndRedact(err.message, allSecrets, ERROR_MESSAGE_MAX_LEN),
   };
   if (err.stage) detail.stage = err.stage;
-  if (err.geminiErrorCode !== undefined) detail.geminiErrorCode = err.geminiErrorCode;
-  if (err.geminiErrorStatus !== undefined) detail.geminiErrorStatus = err.geminiErrorStatus;
+  if (err.geminiCode !== undefined) detail.geminiCode = err.geminiCode;
+  if (err.geminiStatus !== undefined) detail.geminiStatus = err.geminiStatus;
   if (err.errorName !== undefined) detail.errorName = err.errorName;
   if (err.errorMessage !== undefined) {
     detail.errorMessage = truncateAndRedact(err.errorMessage, allSecrets, FETCH_ERROR_MAX_LEN);
@@ -1802,8 +1828,8 @@ async function invokeProviderChat(
         ok: false,
         status: response.status,
         stage: "gemini_api",
-        geminiErrorCode: parsedErr.geminiErrorCode,
-        geminiErrorStatus: parsedErr.geminiErrorStatus,
+        geminiCode: parsedErr.geminiCode,
+        geminiStatus: parsedErr.geminiStatus,
         message: parsedErr.message,
       };
     }
@@ -1964,8 +1990,11 @@ async function runWithRotation(
       if (provider === "gemini") {
         let lastError: UpstreamCallError | null = null;
         let refreshedOnce = false;
-        for (let i = 0; i < discovery.models.length; i++) {
-          const model = discovery.models[i];
+        let candidates = hasAttachments
+          ? orderGeminiModels(discovery.models, GEMINI_VISION_PREFERRED_MODELS)
+          : discovery.models;
+        for (let i = 0; i < candidates.length; i++) {
+          const model = candidates[i];
           const completion = await invokeProviderChat(
             provider,
             key,
@@ -1980,6 +2009,9 @@ async function runWithRotation(
             const refreshed = await discoverModels(provider, key, slotId, true, allSecrets);
             if (refreshed.ok && refreshed.models.length > 0) {
               discovery = refreshed;
+              candidates = hasAttachments
+                ? orderGeminiModels(discovery.models, GEMINI_VISION_PREFERRED_MODELS)
+                : discovery.models;
               i = -1;
               continue;
             }
@@ -2664,12 +2696,10 @@ export default {
         return jsonResponse(
           {
             valid: false,
-            stage: "size",
+            stage: "size_check",
             reason: bodyResult.error,
-            sizeBytes: MAX_BODY_BYTES + 1,
-            mimeDetected: null,
-            base64Valid: false,
-            estimatedMB: bytesToMB(MAX_BODY_BYTES),
+            cleanLength: MAX_BODY_BYTES + 1,
+            mime: null,
           },
           bodyResult.status,
         );
@@ -2681,18 +2711,16 @@ export default {
         return jsonResponse(
           {
             valid: false,
-            stage: "base64",
+            stage: "base64_decode",
             reason: "Invalid JSON body",
-            sizeBytes: 0,
-            mimeDetected: null,
-            base64Valid: false,
-            estimatedMB: 0,
+            cleanLength: 0,
+            mime: null,
           },
           400,
         );
       }
       const report = debugInspectAttachment(parsed);
-      return jsonResponse(report, report.valid ? 200 : report.stage === "size" ? 413 : 400);
+      return jsonResponse(report, report.valid ? 200 : report.stage === "size_check" ? 413 : 400);
     }
 
     if (path === "/chat" && method === "POST") {
@@ -2701,9 +2729,9 @@ export default {
         if (bodyResult.status === 413) {
           const contentLen = Number(request.headers.get("content-length") ?? "0");
           return payloadTooLargeResponse(
-            6,
+            5,
             Number.isFinite(contentLen) && contentLen > 0 ? contentLen : MAX_BODY_BYTES + 1,
-            "Request body exceeds 6MB limit",
+            "Request body exceeds 5MB limit",
           );
         }
         return jsonResponse({ error: bodyResult.error }, bodyResult.status);

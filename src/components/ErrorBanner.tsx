@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { UiCopy } from "../i18n";
-import type { ChatErrorState } from "../utils/chat";
+import type { ChatErrorState, GatewayErrorDetail } from "../utils/chat";
 
 interface ErrorBannerProps {
   error: ChatErrorState;
@@ -11,6 +11,20 @@ interface ErrorBannerProps {
   onDiagnose: () => void;
   onDismiss: () => void;
   retrying: boolean;
+}
+
+function formatErrorDetailLine(item: GatewayErrorDetail): string {
+  if (item.field && item.reason) {
+    return `${item.field} • ${item.reason}`;
+  }
+  if (item.stage && item.reason) {
+    return `${item.stage} • ${item.reason}`;
+  }
+  const source = item.stage || item.provider || "unknown";
+  const parts = [source, item.httpStatus ? String(item.httpStatus) : "—"];
+  const text = item.message || item.reason || "";
+  if (text) parts.push(text);
+  return parts.join(" • ");
 }
 
 export function ErrorBanner({
@@ -36,6 +50,7 @@ export function ErrorBanner({
       message: error.message,
       ...(error.httpStatus ? { httpStatus: error.httpStatus } : {}),
       ...(error.details ? { details: error.details } : {}),
+      ...(error.rawText ? { rawText: error.rawText } : {}),
       ...(error.rawBody !== undefined ? { rawBody: error.rawBody } : {}),
     };
     try {
@@ -47,7 +62,7 @@ export function ErrorBanner({
     }
   };
 
-  const hasDetails = Boolean(error.details && error.details.length > 0);
+  const hasDetails = Boolean((error.details && error.details.length > 0) || error.rawText);
 
   return (
     <div className="error-banner" role="alert">
@@ -143,13 +158,18 @@ export function ErrorBanner({
           >
             <summary className="error-details-summary">{copy.technicalDetails}</summary>
             <ul className="error-details-list" dir="ltr">
-              {error.details!.map((item, index) => (
-                <li key={`${item.provider}-${index}`} className="error-detail-row">
+              {error.details?.map((item, index) => (
+                <li key={`${item.provider}-${item.field ?? item.stage ?? index}-${index}`} className="error-detail-row">
                   <span className="error-detail-meta">
-                    {item.stage || item.provider} • {item.httpStatus || "—"} • {item.message || "—"}
+                    {formatErrorDetailLine(item)}
                   </span>
                 </li>
               ))}
+              {error.rawText && (
+                <li className="error-detail-row">
+                  <span className="error-detail-meta">{error.rawText}</span>
+                </li>
+              )}
             </ul>
           </details>
         )}

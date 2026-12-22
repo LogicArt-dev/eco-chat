@@ -41,6 +41,8 @@ export interface ChatSessionMeta {
 export interface GatewayErrorDetail {
   provider: string;
   stage?: string;
+  field?: string;
+  reason?: string;
   httpStatus: number;
   message: string;
 }
@@ -49,6 +51,7 @@ export interface ChatErrorState {
   message: string;
   httpStatus?: number;
   details?: GatewayErrorDetail[];
+  rawText?: string;
   rawBody?: unknown;
   expandDetails?: boolean;
 }
@@ -350,10 +353,23 @@ export function buildGatewayPayload(
 export function parseGatewayErrorPayload(
   body: unknown,
   fallbackMessage: string,
-  httpStatus?: number
+  httpStatus?: number,
+  rawText?: string
 ): ChatErrorState {
+  const snippet = typeof rawText === "string" && rawText.trim() ? rawText.trim().slice(0, 200) : undefined;
+  const isHtml413 =
+    httpStatus === 413 &&
+    Boolean(rawText && (rawText.trimStart().startsWith("<") || /html/i.test(rawText.slice(0, 100))));
+
   if (!body || typeof body !== "object") {
-    return httpStatus ? { message: fallbackMessage, httpStatus } : { message: fallbackMessage };
+    const resolvedMessage = isHtml413
+      ? "حجم الطلب كبير على البوابة. صغّر الصور."
+      : fallbackMessage;
+    return {
+      message: resolvedMessage,
+      ...(httpStatus ? { httpStatus } : {}),
+      ...(snippet ? { rawText: snippet, expandDetails: httpStatus === 400 || httpStatus === 413 || httpStatus === 503 } : {}),
+    };
   }
 
   const record = body as Record<string, unknown>;
@@ -365,14 +381,19 @@ export function parseGatewayErrorPayload(
       const d = item as Record<string, unknown>;
       const provider = typeof d.provider === "string" && d.provider ? d.provider : "unknown";
       const stage = typeof d.stage === "string" && d.stage ? d.stage : undefined;
+      const field = typeof d.field === "string" && d.field ? d.field : undefined;
+      const reason = typeof d.reason === "string" && d.reason ? d.reason : undefined;
+      const message = typeof d.message === "string" ? d.message : "";
       parsedDetails.push({
         provider,
         ...(stage ? { stage } : {}),
+        ...(field ? { field } : {}),
+        ...(reason ? { reason } : {}),
         httpStatus:
           typeof d.httpStatus === "number" && Number.isFinite(d.httpStatus)
             ? d.httpStatus
             : 0,
-        message: typeof d.message === "string" ? d.message : "",
+        message,
       });
     }
     if (parsedDetails.length > 0) {
@@ -385,7 +406,7 @@ export function parseGatewayErrorPayload(
     (httpStatus === undefined || httpStatus === 400 || httpStatus === 413 || httpStatus === 503 || httpStatus >= 400);
 
   return {
-    message: fallbackMessage,
+    message: isHtml413 ? "حجم الطلب كبير على البوابة. صغّر الصور." : fallbackMessage,
     ...(httpStatus ? { httpStatus } : {}),
     ...(details ? { details, expandDetails: shouldExpand } : {}),
     rawBody: body,
@@ -468,7 +489,7 @@ export async function sendChatRequest(
       return {
         ok: false,
         aborted: false,
-        error: parseGatewayErrorPayload(parsed, options.errorCopy, response.status),
+        error: parseGatewayErrorPayload(parsed, options.errorCopy, response.status, parsed === null ? rawText : undefined),
       };
     }
 
@@ -482,14 +503,22 @@ export async function sendChatRequest(
     }
 
     return { ok: true, data: success };
-  } catch {
+  } catch (err) {
     if (controller.signal.aborted && !timedOut) {
       return { ok: false, aborted: true };
     }
+    console.error("[ChatError]", err);
+    const isNetworkError =
+      err instanceof TypeError ||
+      (err instanceof Error && /network|fetch/i.test(err.message));
     return {
       ok: false,
       aborted: false,
-      error: { message: options.errorCopy },
+      error: {
+        message: isNetworkError
+          ? "فشل الاتصال بالبوابة. تحقق من الشبكة أو حجم المرفقات."
+          : options.errorCopy,
+      },
     };
   } finally {
     clearTimeout(timeoutId);

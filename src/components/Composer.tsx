@@ -10,7 +10,7 @@ import {
 } from "react";
 import type { UiCopy } from "../i18n";
 import {
-  ATTACHMENTS_OVER_5MB_AR,
+  ATTACHMENTS_OVER_4MB_AR,
   blobToAudioAttachment,
   calcTotalAttachmentBytes,
   exceedsTotalAttachmentLimit,
@@ -145,7 +145,7 @@ export function Composer({
   const prevTooLargeRef = useRef(false);
   useEffect(() => {
     if (tooLarge && !prevTooLargeRef.current) {
-      onToast?.(ATTACHMENTS_OVER_5MB_AR);
+      onToast?.(ATTACHMENTS_OVER_4MB_AR);
     }
     prevTooLargeRef.current = tooLarge;
   }, [tooLarge, onToast]);
@@ -348,8 +348,8 @@ export function Composer({
     event.preventDefault();
     if (listening) stopVoice();
     if (tooLarge) {
-      setAttachError(ATTACHMENTS_OVER_5MB_AR);
-      onToast?.(ATTACHMENTS_OVER_5MB_AR);
+      setAttachError(ATTACHMENTS_OVER_4MB_AR);
+      onToast?.(ATTACHMENTS_OVER_4MB_AR);
       return;
     }
     if (hasInvalid) {
@@ -367,8 +367,8 @@ export function Composer({
       event.preventDefault();
       if (listening) stopVoice();
       if (tooLarge) {
-        setAttachError(ATTACHMENTS_OVER_5MB_AR);
-        onToast?.(ATTACHMENTS_OVER_5MB_AR);
+        setAttachError(ATTACHMENTS_OVER_4MB_AR);
+        onToast?.(ATTACHMENTS_OVER_4MB_AR);
         return;
       }
       if (hasInvalid) {
@@ -397,7 +397,7 @@ export function Composer({
 
       {(attachError || tooLarge) && (
         <div className="composer-error" role="alert">
-          <span>{tooLarge ? ATTACHMENTS_OVER_5MB_AR : attachError}</span>
+          <span>{tooLarge ? ATTACHMENTS_OVER_4MB_AR : attachError}</span>
           {attachError && !tooLarge && (
             <button
               type="button"
@@ -447,7 +447,7 @@ export function Composer({
             );
           })}
           <span className={`attachment-total ${tooLarge ? "is-over" : ""}`} role="status">
-            المرفقات: {formatMB(totalBytes)} / 5MB
+            المرفقات: {formatMB(totalBytes)} / 4MB
           </span>
         </div>
       )}

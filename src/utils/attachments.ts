@@ -12,9 +12,9 @@ export interface ChatAttachment {
   type: AttachmentType;
   name: string;
   mimeType: string;
-  sizeBytes: number; // compressed base64 length for binary attachments (or extracted text length for doc)
+  sizeBytes: number; // compressed pure base64 length for binary attachments (or text length for doc)
   origSizeBytes?: number;
-  dataBase64: string; // raw base64 WITHOUT data:...;base64, prefix
+  dataBase64: string; // pure standard base64 WITHOUT data:...;base64, prefix
   previewUrl?: string; // local UI preview URL only
   textContent?: string; // extracted text for .txt/.md/.json/.csv/.docx
   metaNote?: string; // e.g. video metadata line
@@ -26,7 +26,7 @@ export interface GatewayAttachment {
   name: string;
   mimeType: string;
   sizeBytes: number;
-  data: string; // raw base64 without prefix
+  data: string; // pure standard base64 without prefix or URL-safe chars
 }
 
 export interface StoredAttachmentPreview {
@@ -42,37 +42,62 @@ const IMAGE_MAX_EDGE_PASS1 = 1024;
 const IMAGE_QUALITY_PASS1 = 0.7;
 const IMAGE_MAX_EDGE_PASS2 = 768;
 const IMAGE_QUALITY_PASS2 = 0.6;
+const MIN_BASE64_LENGTH = 100;
 const MAX_AUDIO_BYTES = 8 * 1024 * 1024;
 const MAX_PDF_BYTES = 10 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 20 * 1024 * 1024;
 const VIDEO_FRAME_COUNT = 5;
 
 export const UNSUPPORTED_IMAGE_FORMAT_AR =
-  "صيغة الصورة غير مدعومة. حوّلها إلى JPG أو PNG.";
+  "صيغة الصورة غير مدعومة (HEIC). حوّلها إلى JPG أولًا.";
 export const IMAGE_TOO_LARGE_AFTER_COMPRESS_AR =
-  "حجم الصورة لا يزال أكبر من 1.5MB بعد الضغط. احذفها أو استخدم صورة أصغر.";
-export const ATTACHMENTS_OVER_5MB_AR =
-  "المرفقات أكبر من 5MB. صغّر الصور أو احذف بعضها.";
+  "الصورة كبيرة جدًا بعد الضغط. اختر صورة أصغر.";
+export const ATTACHMENTS_OVER_4MB_AR = "المرفقات أكبر من 4MB";
+export const INVALID_BASE64_AR =
+  "بيانات المرفق غير صالحة للإرسال. احذفه وأعد المحاولة بصورة أو ملف آخر.";
 
-const BASE64_RE = /^[A-Za-z0-9+/=]+$/;
 const HEIC_EXT_RE = /\.(heic|heif|avif|raw|cr2|nef|dng)$/i;
 const HEIC_MIME_RE = /^image\/(heic|heif|heic-sequence|heif-sequence)$/i;
 
 /**
- * ALWAYS strips any `data:...;base64,` prefix using split(',')[1].
- * Guarantees returned string does NOT start with `data:`.
+ * Converts a data URL or base64url string into pure standard base64:
+ * - Strips any `data:...;base64,` prefix via split(",")[1]
+ * - Removes whitespace/newlines
+ * - Converts URL-safe `-`/`_` to `+`/`/` and re-pads with `=`
  */
 export function stripDataUrlPrefix(dataUrl: string): string {
   let out = dataUrl;
   while (out.startsWith("data:") && out.includes(",")) {
     out = out.split(",").slice(1).join(",");
   }
-  return out.replace(/\s+/g, "");
+  out = out.replace(/\s+/g, "");
+  if (out.includes("-") || out.includes("_")) {
+    out = out.replace(/-/g, "+").replace(/_/g, "/");
+    const remainder = out.length % 4;
+    if (remainder > 0) {
+      out += "=".repeat(4 - remainder);
+    }
+  }
+  return out;
 }
 
+/**
+ * Strict validator for pure standard base64:
+ * - No `data:` prefix
+ * - No URL-safe `-` or `_`
+ * - Length >= 100
+ * - `atob(pure)` succeeds
+ */
 export function isValidBase64(data: string): boolean {
-  if (!data || data.startsWith("data:")) return false;
-  return BASE64_RE.test(data);
+  if (!data || data.length < MIN_BASE64_LENGTH) return false;
+  if (data.startsWith("data:") || data.includes("-") || data.includes("_")) return false;
+  if (!/^[A-Za-z0-9+/=]+$/.test(data)) return false;
+  try {
+    atob(data);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function formatBytes(bytes: number): string {
@@ -86,8 +111,7 @@ export function formatMB(bytes: number): string {
 }
 
 /**
- * Tracks total attachment payload size by summing all binary attachment base64 lengths
- * (plus text length for extracted docs).
+ * Tracks total attachment payload size by summing all binary attachment pure base64 lengths.
  */
 export function calcTotalAttachmentBytes(attachments: readonly ChatAttachment[]): number {
   return attachments.reduce((sum, a) => {
@@ -120,12 +144,12 @@ export function validateAttachment(att: ChatAttachment): string | null {
     return `نوع المرفق «${att.name}» (${mime || "غير معروف"}) غير مدعوم.`;
   }
 
-  const stripped = stripDataUrlPrefix(att.dataBase64);
-  if (!isValidBase64(stripped)) {
-    return `بيانات المرفق «${att.name}» غير صالحة أو تالفة.`;
+  const pure = stripDataUrlPrefix(att.dataBase64);
+  if (!isValidBase64(pure)) {
+    return INVALID_BASE64_AR;
   }
 
-  if (att.type === "image" && stripped.length > MAX_IMAGE_BASE64_BYTES) {
+  if (att.type === "image" && pure.length > MAX_IMAGE_BASE64_BYTES) {
     return IMAGE_TOO_LARGE_AFTER_COMPRESS_AR;
   }
 
@@ -137,18 +161,17 @@ export function hasInvalidAttachments(attachments: readonly ChatAttachment[]): b
 }
 
 /**
- * Logs per-attachment compression & prefix stripping info before sending.
+ * Logs per-attachment standard base64 info before POST /chat.
  */
 export function logAttachmentSendStats(attachments: readonly ChatAttachment[]): void {
   for (const att of attachments) {
     if (att.type === "doc") continue;
-    const stripped = stripDataUrlPrefix(att.dataBase64);
-    const origKB = Math.round((att.origSizeBytes ?? att.sizeBytes) / 1024);
-    const compKB = Math.round(stripped.length / 1024);
-    const finalMB = (stripped.length / (1024 * 1024)).toFixed(2);
-    console.log(
-      `[Attach] file=${att.name} origKB=${origKB} compKB=${compKB} finalMB=${finalMB} prefixStripped=true`
-    );
+    const pure = stripDataUrlPrefix(att.dataBase64);
+    console.log("[Attach]", {
+      mime: att.mimeType,
+      pureLength: pure.length,
+      prefixStripped: true,
+    });
   }
 }
 
@@ -158,11 +181,7 @@ export function sanitizeAttachmentsForGateway(
   return attachments
     .filter((a) => a.type !== "doc" && Boolean(a.dataBase64) && !a.error)
     .map((a) => {
-      let data = stripDataUrlPrefix(a.dataBase64);
-      // Defensive assertion: never leak a data: prefix to the gateway
-      if (data.startsWith("data:")) {
-        data = stripDataUrlPrefix(data);
-      }
+      const data = stripDataUrlPrefix(a.dataBase64);
       return {
         type: a.type,
         name: a.name,
@@ -236,7 +255,7 @@ async function decodeImageSource(file: File): Promise<DecodedDrawable> {
         cleanup: () => bitmap.close(),
       };
     } catch {
-      // Fallback to HTMLImageElement below
+      throw new Error(UNSUPPORTED_IMAGE_FORMAT_AR);
     }
   }
 
@@ -280,7 +299,6 @@ function renderToJpegDataUrl(
   if (!ctx) {
     throw new Error("canvas_unavailable");
   }
-  // Fill dark/white safe background before drawing transparent PNGs onto JPEG
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, width, height);
   ctx.drawImage(drawable.source, 0, 0, width, height);
@@ -288,11 +306,11 @@ function renderToJpegDataUrl(
 }
 
 /**
- * Aggressive client-side compression for images:
- * - HEIC/HEIF or undecodable formats throw UNSUPPORTED_IMAGE_FORMAT_AR
+ * Aggressive client-side compression:
+ * - HEIC/HEIF or createImageBitmap failure throws UNSUPPORTED_IMAGE_FORMAT_AR
  * - Pass 1: longest edge <= 1024px, JPEG quality 0.7
- * - Pass 2 (if base64 > 1.2MB): longest edge <= 768px, JPEG quality 0.6
- * - Final cap: 1.5MB base64 (attaches inline error so user removes it)
+ * - Pass 2 (if pure base64 > 1.4MB): longest edge <= 768px, JPEG quality 0.6
+ * - Final cap: 1.5MB pure base64 (attaches inline error blocking send)
  */
 async function compressImageAggressive(file: File): Promise<{
   dataBase64: string;
@@ -315,19 +333,19 @@ async function compressImageAggressive(file: File): Promise<{
 
   try {
     let dataUrl = renderToJpegDataUrl(drawable, IMAGE_MAX_EDGE_PASS1, IMAGE_QUALITY_PASS1);
-    let rawBase64 = stripDataUrlPrefix(dataUrl);
+    let pure = stripDataUrlPrefix(dataUrl);
 
-    if (rawBase64.length > IMAGE_RECOMPRESS_THRESHOLD_BYTES) {
+    if (pure.length > IMAGE_RECOMPRESS_THRESHOLD_BYTES) {
       dataUrl = renderToJpegDataUrl(drawable, IMAGE_MAX_EDGE_PASS2, IMAGE_QUALITY_PASS2);
-      rawBase64 = stripDataUrlPrefix(dataUrl);
+      pure = stripDataUrlPrefix(dataUrl);
     }
 
-    const tooBig = rawBase64.length > MAX_IMAGE_BASE64_BYTES;
+    const tooBig = pure.length > MAX_IMAGE_BASE64_BYTES;
     return {
-      dataBase64: rawBase64,
+      dataBase64: pure,
       previewUrl: dataUrl,
       mimeType: "image/jpeg",
-      sizeBytes: rawBase64.length,
+      sizeBytes: pure.length,
       origSizeBytes: file.size,
       ...(tooBig ? { error: IMAGE_TOO_LARGE_AFTER_COMPRESS_AR } : {}),
     };
@@ -398,15 +416,15 @@ async function extractVideoFrames(file: File): Promise<ChatAttachment[]> {
           });
           ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
           const dataUrl = canvas.toDataURL("image/jpeg", 0.65);
-          const rawB64 = stripDataUrlPrefix(dataUrl);
+          const pure = stripDataUrlPrefix(dataUrl);
           frames.push({
             id: createId(),
             type: "video_frame",
             name: `${file.name} #${i + 1}`,
             mimeType: "image/jpeg",
-            sizeBytes: rawB64.length,
+            sizeBytes: pure.length,
             origSizeBytes: Math.round(file.size / VIDEO_FRAME_COUNT),
-            dataBase64: rawB64,
+            dataBase64: pure,
             previewUrl: dataUrl,
             metaNote,
           });
@@ -442,7 +460,6 @@ export async function processUploadedFile(file: File): Promise<ChatAttachment[]>
   const mime = (file.type || "").toLowerCase();
   const lower = file.name.toLowerCase();
 
-  // Explicit HEIC/HEIF check before general image branch
   if (HEIC_MIME_RE.test(mime) || HEIC_EXT_RE.test(lower)) {
     throw new Error(UNSUPPORTED_IMAGE_FORMAT_AR);
   }
@@ -471,16 +488,16 @@ export async function processUploadedFile(file: File): Promise<ChatAttachment[]>
       throw new Error(`الملف الصوتي «${file.name}» يتجاوز الحد الأقصى (8 MB).`);
     }
     const dataUrl = await readAsDataUrl(file);
-    const rawB64 = stripDataUrlPrefix(dataUrl);
+    const pure = stripDataUrlPrefix(dataUrl);
     return [
       {
         id: createId(),
         type: "audio",
         name: file.name,
         mimeType: file.type || "audio/webm",
-        sizeBytes: rawB64.length,
+        sizeBytes: pure.length,
         origSizeBytes: file.size,
-        dataBase64: rawB64,
+        dataBase64: pure,
       },
     ];
   }
@@ -491,16 +508,16 @@ export async function processUploadedFile(file: File): Promise<ChatAttachment[]>
       throw new Error(`ملف PDF «${file.name}» يتجاوز الحد الأقصى (10 MB).`);
     }
     const dataUrl = await readAsDataUrl(file);
-    const rawB64 = stripDataUrlPrefix(dataUrl);
+    const pure = stripDataUrlPrefix(dataUrl);
     return [
       {
         id: createId(),
         type: "pdf",
         name: file.name,
         mimeType: "application/pdf",
-        sizeBytes: rawB64.length,
+        sizeBytes: pure.length,
         origSizeBytes: file.size,
-        dataBase64: rawB64,
+        dataBase64: pure,
       },
     ];
   }
@@ -535,14 +552,14 @@ export async function blobToAudioAttachment(blob: Blob, filename = "voice-note.w
     throw new Error("التسجيل الصوتي يتجاوز الحد الأقصى (8 MB).");
   }
   const dataUrl = await readAsDataUrl(blob);
-  const rawB64 = stripDataUrlPrefix(dataUrl);
+  const pure = stripDataUrlPrefix(dataUrl);
   return {
     id: createId(),
     type: "audio",
     name: filename,
     mimeType: blob.type || "audio/webm",
-    sizeBytes: rawB64.length,
+    sizeBytes: pure.length,
     origSizeBytes: blob.size,
-    dataBase64: rawB64,
+    dataBase64: pure,
   };
 }

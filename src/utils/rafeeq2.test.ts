@@ -155,7 +155,12 @@ test("memory LRU cap, retrieval context, summary JSON, and import/export", () =>
 test("attachments base64 stripping, message composing, and limits", () => {
   assert.equal(stripDataUrlPrefix("data:image/png;base64,iVBORw0KGgo="), "iVBORw0KGgo=");
   assert.equal(stripDataUrlPrefix("rawBase64=="), "rawBase64==");
+  // URL-safe base64 conversion + padding
+  assert.equal(stripDataUrlPrefix("data:image/jpeg;base64,ab-c_d\nef"), "ab+c/def");
+  assert.equal(stripDataUrlPrefix("ab-c_"), "ab+c/===");
 
+  const validImgB64 = "A".repeat(120);
+  const validFrameB64 = "B".repeat(120);
   const atts: ChatAttachment[] = [
     {
       id: "1",
@@ -163,7 +168,7 @@ test("attachments base64 stripping, message composing, and limits", () => {
       name: "shot.png",
       mimeType: "image/png",
       sizeBytes: 1024,
-      dataBase64: "data:image/png;base64,AAAA",
+      dataBase64: `data:image/png;base64,${validImgB64}`,
     },
     {
       id: "2",
@@ -180,18 +185,18 @@ test("attachments base64 stripping, message composing, and limits", () => {
       name: "clip.mp4 #1",
       mimeType: "image/jpeg",
       sizeBytes: 512,
-      dataBase64: "BBBB",
+      dataBase64: validFrameB64,
       metaNote: "🎬 فيديو (5.0s, 640x360, 1.2MB)",
     },
   ];
 
-  assert.equal(calcTotalAttachmentBytes(atts), 8);
+  assert.equal(calcTotalAttachmentBytes(atts), 240);
   assert.equal(exceedsTotalAttachmentLimit(atts), false);
 
   const gw = sanitizeAttachmentsForGateway(atts);
   assert.equal(gw.length, 2);
-  assert.equal(gw[0].data, "AAAA");
-  assert.equal(gw[1].data, "BBBB");
+  assert.equal(gw[0].data, validImgB64);
+  assert.equal(gw[1].data, validFrameB64);
 
   const composed = composeMessageWithAttachments("انظر المرفقات", atts);
   assert.ok(composed.includes("📄 notes.txt:"));
@@ -206,11 +211,13 @@ test("attachments base64 stripping, message composing, and limits", () => {
   assert.equal(payload.attachments?.length, 2);
 });
 
-test("attachment strict validation, 1.5MB image cap, 5MB total cap, and double-prefix stripping", () => {
+test("attachment strict validation, >=100 atob check, 1.5MB image cap, 4MB total cap", () => {
   assert.equal(stripDataUrlPrefix("data:image/jpeg;base64,data:image/jpeg;base64,QUJD"), "QUJD");
-  assert.equal(isValidBase64("data:image/png;base64,AAAA"), false);
-  assert.equal(isValidBase64("not base64!@#"), false);
-  assert.equal(isValidBase64("QUJDRA=="), true);
+  assert.equal(isValidBase64("data:image/png;base64," + "A".repeat(120)), false);
+  assert.equal(isValidBase64("A".repeat(40)), false); // < 100 chars rejected
+  assert.equal(isValidBase64("ab-c_".repeat(30)), false); // URL-safe chars rejected
+  assert.equal(isValidBase64("not base64!@#".repeat(12)), false);
+  assert.equal(isValidBase64("A".repeat(120)), true);
 
   assert.equal(
     validateAttachment({
@@ -218,13 +225,13 @@ test("attachment strict validation, 1.5MB image cap, 5MB total cap, and double-p
       type: "image",
       name: "weird.exe",
       mimeType: "application/x-msdownload",
-      sizeBytes: 4,
-      dataBase64: "AAAA",
+      sizeBytes: 120,
+      dataBase64: "A".repeat(120),
     }) !== null,
     true
   );
 
-  const bigImageB64 = "A".repeat(Math.floor(1.6 * 1024 * 1024));
+  const bigImageB64 = "AAAA".repeat(420_000); // 1.68M valid base64 chars (> 1.5MB)
   const bigErr = validateAttachment({
     id: "big-img",
     type: "image",
@@ -233,27 +240,43 @@ test("attachment strict validation, 1.5MB image cap, 5MB total cap, and double-p
     sizeBytes: bigImageB64.length,
     dataBase64: bigImageB64,
   });
-  assert.ok(bigErr?.includes("1.5MB"));
+  assert.equal(bigErr, "الصورة كبيرة جدًا بعد الضغط. اختر صورة أصغر.");
 
-  const over5Mb: ChatAttachment[] = [
-    { id: "a", type: "pdf", name: "1.pdf", mimeType: "application/pdf", sizeBytes: 0, dataBase64: "A".repeat(3 * 1024 * 1024) },
-    { id: "b", type: "pdf", name: "2.pdf", mimeType: "application/pdf", sizeBytes: 0, dataBase64: "B".repeat(2.5 * 1024 * 1024) },
+  const over4Mb: ChatAttachment[] = [
+    { id: "a", type: "pdf", name: "1.pdf", mimeType: "application/pdf", sizeBytes: 0, dataBase64: "A".repeat(2.5 * 1024 * 1024) },
+    { id: "b", type: "pdf", name: "2.pdf", mimeType: "application/pdf", sizeBytes: 0, dataBase64: "B".repeat(2.0 * 1024 * 1024) },
   ];
-  assert.equal(exceedsTotalAttachmentLimit(over5Mb), true);
+  assert.equal(exceedsTotalAttachmentLimit(over4Mb), true);
 });
 
-test("error banner payload expands details for 400/413/503 and preserves stage/rawBody", () => {
+test("error banner payload expands details for 400/413/503, handles all detail shapes and HTML 413", () => {
   for (const status of [400, 413, 503]) {
     const err = parseGatewayErrorPayload(
-      { error: "bad payload", details: [{ stage: "image_decode", httpStatus: status, message: "Invalid base64" }] },
+      {
+        error: "bad payload",
+        details: [
+          { stage: "image_decode", httpStatus: status, message: "Invalid base64" },
+          { field: "attachments[0].data", reason: "must not start with data:" },
+          { stage: "gateway_validate", reason: "too large" },
+        ],
+      },
       "تعذّر إتمام الطلب",
       status
     );
     assert.equal(err.httpStatus, status);
     assert.equal(err.expandDetails, true);
-    assert.equal(err.details?.[0].stage, "image_decode");
+    assert.equal(err.details?.length, 3);
+    assert.equal(err.details?.[1].field, "attachments[0].data");
+    assert.equal(err.details?.[2].reason, "too large");
     assert.ok(err.rawBody);
   }
+
+  const cfHtml = "<html><body><h1>413 Request Entity Too Large</h1><p>" + "x".repeat(300) + "</p></body></html>";
+  const htmlErr = parseGatewayErrorPayload(null, "تعذّر إتمام الطلب", 413, cfHtml);
+  assert.equal(htmlErr.message, "حجم الطلب كبير على البوابة. صغّر الصور.");
+  assert.equal(htmlErr.httpStatus, 413);
+  assert.equal(htmlErr.expandDetails, true);
+  assert.equal(htmlErr.rawText?.length, 200);
 });
 
 test("personality block and image analysis protocol injected into ALL apps without duplication", () => {

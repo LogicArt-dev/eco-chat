@@ -16,7 +16,7 @@ import { MAX_STORED_MESSAGES } from "./config";
 import { useOnlineStatus } from "./hooks/usePWAInstall";
 import { getCopy } from "./i18n";
 import {
-  ATTACHMENTS_OVER_5MB_AR,
+  ATTACHMENTS_OVER_4MB_AR,
   composeMessageWithAttachments,
   exceedsTotalAttachmentLimit,
   hasInvalidAttachments,
@@ -553,13 +553,13 @@ export function App() {
     if ((!trimmed && activeAttachments.length === 0) || loading) return;
 
     if (exceedsTotalAttachmentLimit(activeAttachments)) {
-      setError({ message: ATTACHMENTS_OVER_5MB_AR });
-      showToast(ATTACHMENTS_OVER_5MB_AR);
+      setError({ message: ATTACHMENTS_OVER_4MB_AR });
+      showToast(ATTACHMENTS_OVER_4MB_AR);
       return;
     }
 
     if (hasInvalidAttachments(activeAttachments)) {
-      showToast("احذف المرفقات غير الصالحة قبل الإرسال.");
+      showToast("بيانات المرفق غير صالحة أو تحتوي صيغة غير مدعومة — احذفه قبل الإرسال.");
       return;
     }
 
