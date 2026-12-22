@@ -38,6 +38,28 @@ Unconfigured (empty or missing) providers are skipped automatically.
 - `GET /admin/status?token=DEBUG_TOKEN` — per-provider key status (last 4 chars only, `active` | `cooldown` | `invalid`)
 - `OPTIONS` — `204` with CORS headers (`Access-Control-Allow-Origin: *`)
 
+## LogicArt Family Bus Relay Endpoints
+
+Cross-origin / Android intent relay backed by Cloudflare KV (`BUS_KV` binding when configured) with an automatic in-memory `Map` fallback and 24-hour TTL.
+
+- `POST /bus/announce` — body `{ app, name, capabilities: [], listensTo: [], ts }` (max `10 KB`). Stores announcement with 24h TTL and returns `{ status: "ok" }`.
+- `GET /bus/registry` — returns active app announcements `{ status: "ok", apps: [{ app, name, capabilities, listensTo, lastSeen }] }`.
+- `POST /bus/relay` — body `{ id, from, to, type, payload, requiresConfirm, priority, ts, ttl, offlineCapable }` (max `10 KB`, non-empty `id`/`from`/`to`/`type`). Deduplicates by `id` (24h TTL), queues in a per-recipient ring buffer (max `100` per `to`), or broadcasts when `to: "*"`. Returns `{ status: "queued" | "delivered", intentId }`.
+- `GET /bus/poll?app=<id>&since=<ts>&limit=50` — returns queued intents for `app` (and `to: "*"` broadcasts not yet seen by `app`) with `ts > since`, and removes delivered intents after polling.
+
+Bus security & limits:
+- `Access-Control-Allow-Origin: *` on all `/bus/*` routes (including `OPTIONS` and errors).
+- Rate limits: `120 req/min` per IP and `240 req/min` per `from` / `app`.
+- Max body size: `10 KB`.
+
+Optional KV binding in `wrangler.toml`:
+
+```toml
+[[kv_namespaces]]
+binding = "BUS_KV"
+id = "<your-kv-namespace-id>"
+```
+
 ## Local Verification
 
 ```bash

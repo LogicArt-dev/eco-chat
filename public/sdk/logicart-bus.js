@@ -1,5 +1,5 @@
 /*!
- * LogicArt Family Bus SDK v1.0.0
+ * LogicArt Family Bus SDK v1.1.0
  * Offline-first cross-app intent bus for LogicArt apps.
  * License: MIT
  * Zero dependencies.
@@ -16,6 +16,7 @@
   var MAX_QUEUE = 200;
   var DEFAULT_TTL = 60000;
   var CONFIRM_TIMEOUT = 60000;
+  var POLL_INTERVAL = 3000;
   var VALID_PRIORITIES = { low: 1, normal: 1, high: 1, critical: 1 };
 
   var manifest = { id: "anonymous", app: "anonymous", name: "Anonymous App", capabilities: [], listensTo: [] };
@@ -23,6 +24,7 @@
   var activeChannel = "relay";
   var bc = null;
   var msgListenerBound = false;
+  var visibilityListenerBound = false;
   var hubAvailable = false;
   var hubProbePromise = null;
   var pollTimer = null;
@@ -231,6 +233,10 @@
       .then(function (r) {
         hubAvailable = Boolean(r && r.ok);
         activeChannel = detectChannel();
+        if (hubAvailable) {
+          flushQueue();
+          pollRemote();
+        }
         return hubAvailable;
       })
       .catch(function () {
@@ -316,7 +322,9 @@
         pendingConfirms.delete(env.id);
         sendError(env.from, env.id, "CONFIRM_TIMEOUT", "Confirmation timed out after 60s");
       }, CONFIRM_TIMEOUT);
-      pendingConfirms.set(env.id, { envelope: env, timer: timer, source: source });
+      var hasConfirmListener = Boolean(handlers.has("confirm.request") && handlers.get("confirm.request").size > 0);
+      var confirmEntry = { envelope: env, timer: timer, source: source, dispatched: false };
+      pendingConfirms.set(env.id, confirmEntry);
 
       // Notify source app that confirmation is awaiting user action
       emit({
@@ -333,7 +341,7 @@
         },
       });
 
-      // Notify local target listeners so UI can call bus.confirm(intentId, true|false)
+      // Notify local confirm.request listeners so UI can call bus.confirm(intentId, true|false)
       dispatchLocal({
         id: env.id + ":confirm",
         from: env.from,
@@ -352,6 +360,14 @@
           payload: env.payload,
         },
       });
+
+      // If no local confirm.request handler is registered, deliver the intent
+      // directly so target handlers (e.g. bus.on("cleanup.request")) still run
+      // and can call bus.confirm(env.id, true|false) without double-dispatch.
+      if (!hasConfirmListener && pendingConfirms.has(env.id) && !confirmEntry.dispatched) {
+        confirmEntry.dispatched = true;
+        dispatchLocal(env);
+      }
       return;
     }
 
@@ -412,7 +428,21 @@
     writeQueue(remaining);
   }
 
+  function startPolling() {
+    if (pollTimer) return;
+    if (root.document && root.document.hidden === true) return;
+    pollTimer = setInterval(pollRemote, POLL_INTERVAL);
+    if (pollTimer && pollTimer.unref) pollTimer.unref();
+  }
+
+  function stopPolling() {
+    if (!pollTimer) return;
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+
   function pollRemote() {
+    if (root.document && root.document.hidden === true) return;
     if (typeof root.fetch !== "function") return;
     var url = null;
     if (root.Capacitor && hubAvailable) {
@@ -433,11 +463,26 @@
         if (Array.isArray(data.capabilities)) {
           data.capabilities.forEach(recordCapability);
         }
+        var serverTs = typeof data.lastTs === "number" && isFinite(data.lastTs)
+          ? data.lastTs
+          : typeof data.ts === "number" && isFinite(data.ts)
+            ? data.ts
+            : 0;
+        var maxTs = lastPollTs;
+        var hasItemTs = false;
         var items = Array.isArray(data) ? data : Array.isArray(data.intents) ? data.intents : [];
         for (var i = 0; i < items.length; i++) {
-          handleIncoming(items[i], activeChannel);
+          var item = items[i];
+          if (item && typeof item.ts === "number" && isFinite(item.ts)) {
+            hasItemTs = true;
+            if (item.ts > maxTs) maxTs = item.ts;
+          }
+          handleIncoming(item, activeChannel);
         }
-        lastPollTs = Date.now();
+        if (serverTs > maxTs) {
+          maxTs = serverTs;
+        }
+        lastPollTs = (serverTs > 0 || hasItemTs) ? maxTs : Math.max(lastPollTs, Date.now());
       })
       .catch(function () {});
   }
@@ -511,7 +556,10 @@
       sendError(env.from, env.id, "DENIED", "User declined confirmation");
       return true;
     }
-    dispatchLocal(env);
+    if (!entry.dispatched) {
+      entry.dispatched = true;
+      dispatchLocal(env);
+    }
     if (env.payload && env.payload._expectsReply) {
       respond(env.id, { confirmed: true });
     }
@@ -528,7 +576,7 @@
         if (!pendingRequests.has(env.id)) return;
         pendingRequests.delete(env.id);
         var err = new Error("Bus request timed out after " + timeout + "ms");
-        err.code = "TIMEOUT";
+        err.code = "timeout";
         reject(err);
       }, timeout);
 
@@ -585,7 +633,21 @@
         });
         root.addEventListener("online", function () {
           flushQueue();
+          startPolling();
           pollRemote();
+        });
+      }
+
+      if (!visibilityListenerBound && root.document && typeof root.document.addEventListener === "function") {
+        visibilityListenerBound = true;
+        root.document.addEventListener("visibilitychange", function () {
+          if (root.document.hidden === true) {
+            stopPolling();
+          } else {
+            flushQueue();
+            pollRemote();
+            startPolling();
+          }
         });
       }
 
@@ -593,9 +655,9 @@
       if (root.Capacitor) probeDarHub();
 
       flushTimer = setInterval(flushQueue, 5000);
-      pollTimer = setInterval(pollRemote, 6000);
       if (flushTimer && flushTimer.unref) flushTimer.unref();
-      if (pollTimer && pollTimer.unref) pollTimer.unref();
+      startPolling();
+      pollRemote();
     }
 
     flushQueue();

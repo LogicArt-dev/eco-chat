@@ -1,4 +1,188 @@
-const PROVIDER_ORDER = [
+export type ProviderName =
+  | "gemini"
+  | "groq"
+  | "mistral"
+  | "sambanova"
+  | "zai"
+  | "cohere"
+  | "openrouter";
+
+export type ChatRole = "user" | "assistant" | "system";
+export type KeyStatus = "active" | "cooldown" | "invalid";
+
+export interface ChatMessage {
+  role: ChatRole;
+  content: string;
+}
+
+export interface ChatRequestBody {
+  appId: string;
+  messages: ChatMessage[];
+  systemPrompt?: string;
+}
+
+export interface KvNamespaceLike {
+  get(key: string): Promise<string | null>;
+  put(
+    key: string,
+    value: string,
+    options?: { expirationTtl?: number },
+  ): Promise<void>;
+  delete?(key: string): Promise<void>;
+  list?(options?: {
+    prefix?: string;
+    cursor?: string;
+  }): Promise<{
+    keys: Array<{ name: string }>;
+    list_complete?: boolean;
+    cursor?: string;
+  }>;
+}
+
+export interface Env {
+  GEMINI_KEYS?: string;
+  GROQ_KEYS?: string;
+  MISTRAL_KEYS?: string;
+  SAMBANOVA_KEYS?: string;
+  ZAI_KEYS?: string;
+  COHERE_KEYS?: string;
+  OPENROUTER_KEYS?: string;
+  DEBUG_TOKEN?: string;
+  BUS_KV?: KvNamespaceLike;
+}
+
+export interface ExecutionContextLike {
+  waitUntil?(promise: Promise<unknown>): void;
+  passThroughOnException?(): void;
+}
+
+interface ModelCacheEntry {
+  models: string[];
+  fetchedAt: number;
+}
+
+interface KeyCooldownEntry {
+  kind: "cooldown" | "invalid";
+  until: number;
+}
+
+interface KeyStatusEntry {
+  provider: ProviderName;
+  keySuffix: string;
+  status: KeyStatus;
+  cooldownRemainingSec: number;
+}
+
+interface RateLimitBucket {
+  count: number;
+  resetAt: number;
+}
+
+interface ProviderErrorDetail {
+  provider: ProviderName;
+  httpStatus: number;
+  message: string;
+}
+
+interface GatewaySuccessResponse {
+  reply: string;
+  provider: ProviderName;
+  model: string;
+  latencyMs: number;
+}
+
+interface UpstreamCallError {
+  ok: false;
+  status: number;
+  message: string;
+}
+
+interface DiscoverySuccess {
+  ok: true;
+  models: string[];
+}
+
+interface ChatSuccess {
+  ok: true;
+  reply: string;
+}
+
+interface GeminiModelEntry {
+  name?: string;
+  supportedGenerationMethods?: string[];
+}
+
+interface GenericOpenAIModelEntry {
+  id?: string;
+  active?: boolean;
+}
+
+interface CohereModelEntry {
+  name?: string;
+  id?: string;
+}
+
+interface OpenRouterModelEntry {
+  id?: string;
+  pricing?: {
+    prompt?: string;
+    completion?: string;
+  };
+  architecture?: {
+    modality?: string;
+    output_modalities?: string[];
+  };
+}
+
+interface GeminiPayload {
+  contents: Array<{
+    role: "user" | "model";
+    parts: Array<{ text: string }>;
+  }>;
+  systemInstruction?: {
+    parts: Array<{ text: string }>;
+  };
+  generationConfig: {
+    temperature: number;
+    maxOutputTokens: number;
+    thinkingConfig?: {
+      thinkingBudget: number;
+    };
+  };
+}
+
+interface BusAnnouncement {
+  app: string;
+  name: string;
+  capabilities: string[];
+  listensTo: string[];
+  lastSeen: number;
+}
+
+interface BusMemoryAnnouncement {
+  entry: BusAnnouncement;
+  expiresAt: number;
+}
+
+interface BusIntent {
+  id: string;
+  from: string;
+  to: string;
+  type: string;
+  payload: unknown;
+  requiresConfirm: boolean;
+  priority: string | number;
+  ts: number;
+  ttl: number;
+  offlineCapable: boolean;
+}
+
+interface StoredBusIntent extends BusIntent {
+  _expiresAt?: number;
+  _deliveredTo?: string[];
+}
+
+const PROVIDER_ORDER: readonly ProviderName[] = [
   "gemini",
   "groq",
   "mistral",
@@ -24,7 +208,7 @@ const GEMINI_TEMPERATURE = 0.7;
 const OPENROUTER_REFERER = "https://eco-chat.logicart.workers.dev";
 const OPENROUTER_TITLE = "EcoEcosystem";
 
-const CORS_HEADERS = {
+const CORS_HEADERS: Readonly<Record<string, string>> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type",
@@ -36,7 +220,7 @@ const GEMINI_PREFERRED_MODELS = [
   "gemini-2.0-flash",
   "gemini-1.5-flash-8b",
   "gemini-1.5-flash",
-];
+] as const;
 
 const GROQ_PREFERRED_MODELS = [
   "llama-3.3-70b-versatile",
@@ -44,44 +228,63 @@ const GROQ_PREFERRED_MODELS = [
   "openai/gpt-oss-20b",
   "openai/gpt-oss-120b",
   "qwen/qwen3-32b",
-];
+] as const;
 
 const MISTRAL_PREFERRED_MODELS = [
   "mistral-small-latest",
   "open-mistral-nemo",
   "pixtral-12b-2409",
-];
+] as const;
 
 const SAMBANOVA_PREFERRED_MODELS = [
   "Meta-Llama-3.1-8B-Instruct",
   "Llama-3.3-70B-Instruct",
   "Meta-Llama-3.3-70B-Instruct",
-];
+] as const;
 
-const ZAI_FALLBACK_MODELS = ["glm-4.5-flash", "glm-4-flash"];
-const ZAI_PREFERRED_MODELS = ["glm-4.5-flash", "glm-4-flash", "glm-4-air"];
+const ZAI_FALLBACK_MODELS = ["glm-4.5-flash", "glm-4-flash"] as const;
+const ZAI_PREFERRED_MODELS = ["glm-4.5-flash", "glm-4-flash", "glm-4-air"] as const;
 
 const COHERE_PREFERRED_MODELS = [
   "command-a-03-2025",
   "command-r-plus-08-2024",
   "command-r7b-12-2024",
   "command-r",
-];
+] as const;
 
 const OPENROUTER_FALLBACK_MODELS = [
   "deepseek/deepseek-chat-v3-0324:free",
   "google/gemma-3-27b-it:free",
   "qwen/qwen-2.5-72b-instruct:free",
   "meta-llama/llama-3.3-70b-instruct:free",
-];
+] as const;
 
-const modelCache = new Map();
-const keyCooldowns = new Map();
-const modelCooldowns = new Map();
-const ipRateLimits = new Map();
-const appRateLimits = new Map();
+const modelCache = new Map<string, ModelCacheEntry>();
+const keyCooldowns = new Map<string, KeyCooldownEntry>();
+const modelCooldowns = new Map<string, number>();
+const ipRateLimits = new Map<string, RateLimitBucket>();
+const appRateLimits = new Map<string, RateLimitBucket>();
 
-function parseKeys(raw) {
+// LogicArt Family Bus constants & in-memory fallback stores (used when env.BUS_KV is unbound)
+const BUS_TTL_SEC = 24 * 60 * 60;
+const BUS_TTL_MS = BUS_TTL_SEC * 1000;
+const BUS_MAX_BODY_BYTES = 10 * 1024;
+const BUS_MAX_QUEUE_SIZE = 100;
+const BUS_MAX_IP_REQUESTS_PER_MIN = 120;
+const BUS_MAX_APP_REQUESTS_PER_MIN = 240;
+const BUS_DEFAULT_POLL_LIMIT = 50;
+const BUS_MAX_POLL_LIMIT = 100;
+const BUS_REG_PREFIX = "bus:reg:";
+const BUS_QUEUE_PREFIX = "bus:queue:";
+const BUS_DEDUPE_PREFIX = "bus:dedupe:";
+
+const busIpRateLimits = new Map<string, RateLimitBucket>();
+const busAppRateLimits = new Map<string, RateLimitBucket>();
+const busRegistry = new Map<string, BusMemoryAnnouncement>();
+const busQueues = new Map<string, StoredBusIntent[]>();
+const busDedupe = new Map<string, number>();
+
+function parseKeys(raw: string | undefined): string[] {
   if (typeof raw !== "string" || raw.length === 0) return [];
   return raw
     .split(",")
@@ -89,7 +292,7 @@ function parseKeys(raw) {
     .filter((entry) => entry.length > 0);
 }
 
-function getProviderKeys(env, provider) {
+function getProviderKeys(env: Env, provider: ProviderName): string[] {
   switch (provider) {
     case "gemini":
       return parseKeys(env.GEMINI_KEYS);
@@ -105,28 +308,26 @@ function getProviderKeys(env, provider) {
       return parseKeys(env.COHERE_KEYS);
     case "openrouter":
       return parseKeys(env.OPENROUTER_KEYS);
-    default:
-      return [];
   }
 }
 
-function getConfiguredProviders(env) {
+function getConfiguredProviders(env: Env): ProviderName[] {
   return PROVIDER_ORDER.filter((provider) => getProviderKeys(env, provider).length > 0);
 }
 
-function getAllSecrets(env) {
-  const secrets = [];
+function getAllSecrets(env: Env): string[] {
+  const secrets: string[] = [];
   for (const provider of PROVIDER_ORDER) {
     secrets.push(...getProviderKeys(env, provider));
   }
   return secrets;
 }
 
-function isValidLookingKey(key) {
+function isValidLookingKey(key: string): boolean {
   return key.length >= 10 && !/\s/.test(key);
 }
 
-function fingerprintKey(key) {
+function fingerprintKey(key: string): string {
   let h1 = 0x811c9dc5;
   let h2 = 0x01000193;
   for (let i = 0; i < key.length; i++) {
@@ -139,11 +340,11 @@ function fingerprintKey(key) {
   return `${key.length.toString(16)}_${h1.toString(16)}_${h2.toString(16)}`;
 }
 
-function getKeySuffix(key) {
+function getKeySuffix(key: string): string {
   return key.length <= 4 ? "****" : key.slice(-4);
 }
 
-function redactSecrets(input, extraSecrets) {
+function redactSecrets(input: unknown, extraSecrets?: readonly string[]): string {
   let output = String(input ?? "");
   if (Array.isArray(extraSecrets)) {
     for (const secret of extraSecrets) {
@@ -160,14 +361,18 @@ function redactSecrets(input, extraSecrets) {
     .replace(/Bearer\s+[^\s"',;)]+/gi, "Bearer [REDACTED]");
 }
 
-function truncateAndRedact(input, extraSecrets, maxLen = ERROR_MESSAGE_MAX_LEN) {
+function truncateAndRedact(
+  input: unknown,
+  extraSecrets?: readonly string[],
+  maxLen: number = ERROR_MESSAGE_MAX_LEN,
+): string {
   const redacted = redactSecrets(input, extraSecrets).replace(/\s+/g, " ").trim();
   if (redacted.length <= maxLen) return redacted;
   if (maxLen <= 3) return redacted.slice(0, maxLen);
   return `${redacted.slice(0, maxLen - 3)}...`;
 }
 
-function timingSafeEqual(a, b) {
+function timingSafeEqual(a: string, b: string): boolean {
   const encoder = new TextEncoder();
   const aBytes = encoder.encode(a);
   const bBytes = encoder.encode(b);
@@ -181,13 +386,13 @@ function timingSafeEqual(a, b) {
   return diff === 0;
 }
 
-function isAuthorizedDebugToken(url, env) {
+function isAuthorizedDebugToken(url: URL, env: Env): boolean {
   const expected = typeof env.DEBUG_TOKEN === "string" ? env.DEBUG_TOKEN : "";
   const provided = url.searchParams.get("token") ?? "";
   return expected.length > 0 && timingSafeEqual(provided, expected);
 }
 
-function jsonResponse(body, status) {
+function jsonResponse(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
@@ -197,14 +402,19 @@ function jsonResponse(body, status) {
   });
 }
 
-function preflightResponse() {
+function preflightResponse(): Response {
   return new Response(null, {
     status: 204,
     headers: { ...CORS_HEADERS },
   });
 }
 
-function checkRateLimit(buckets, key, limit, nowMs) {
+function checkRateLimit(
+  buckets: Map<string, RateLimitBucket>,
+  key: string,
+  limit: number,
+  nowMs: number,
+): boolean {
   if (buckets.size > 2048) {
     for (const [k, v] of buckets) {
       if (nowMs >= v.resetAt) buckets.delete(k);
@@ -220,7 +430,10 @@ function checkRateLimit(buckets, key, limit, nowMs) {
   return true;
 }
 
-async function readTextWithByteLimit(request, maxBytes) {
+async function readTextWithByteLimit(
+  request: Request,
+  maxBytes: number,
+): Promise<{ ok: true; text: string } | { ok: false; status: number; error: string }> {
   const contentLength = request.headers.get("content-length");
   if (contentLength !== null) {
     const parsedLen = Number(contentLength);
@@ -236,7 +449,7 @@ async function readTextWithByteLimit(request, maxBytes) {
     return { ok: true, text };
   }
   const reader = request.body.getReader();
-  const chunks = [];
+  const chunks: Uint8Array[] = [];
   let totalBytes = 0;
   try {
     while (true) {
@@ -245,7 +458,7 @@ async function readTextWithByteLimit(request, maxBytes) {
       if (value) {
         totalBytes += value.byteLength;
         if (totalBytes > maxBytes) {
-          await reader.cancel().catch(() => {});
+          await reader.cancel().catch(() => undefined);
           return { ok: false, status: 413, error: "Request body exceeds 50KB limit" };
         }
         chunks.push(value);
@@ -263,23 +476,27 @@ async function readTextWithByteLimit(request, maxBytes) {
   return { ok: true, text: new TextDecoder().decode(combined) };
 }
 
-function validateChatRequest(payload) {
+function validateChatRequest(
+  payload: unknown,
+): { ok: true; data: ChatRequestBody } | { ok: false; error: string } {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return { ok: false, error: "Request body must be a JSON object" };
   }
-  if (typeof payload.appId !== "string" || payload.appId.trim().length === 0) {
+  const record = payload as Record<string, unknown>;
+  if (typeof record.appId !== "string" || record.appId.trim().length === 0) {
     return { ok: false, error: "appId must be a non-empty string" };
   }
-  if (!Array.isArray(payload.messages) || payload.messages.length === 0) {
+  if (!Array.isArray(record.messages) || record.messages.length === 0) {
     return { ok: false, error: "messages must be a non-empty array" };
   }
-  const messages = [];
+  const messages: ChatMessage[] = [];
   let hasNonSystem = false;
-  for (let i = 0; i < payload.messages.length; i++) {
-    const msg = payload.messages[i];
-    if (!msg || typeof msg !== "object" || Array.isArray(msg)) {
+  for (let i = 0; i < record.messages.length; i++) {
+    const item = record.messages[i];
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
       return { ok: false, error: `messages[${i}] must be an object` };
     }
+    const msg = item as Record<string, unknown>;
     if (msg.role !== "user" && msg.role !== "assistant" && msg.role !== "system") {
       return {
         ok: false,
@@ -298,36 +515,39 @@ function validateChatRequest(payload) {
       error: "messages must contain at least one user or assistant message",
     };
   }
-  let systemPrompt;
-  if (payload.systemPrompt !== undefined) {
-    if (typeof payload.systemPrompt !== "string") {
+  let systemPrompt: string | undefined;
+  if (record.systemPrompt !== undefined) {
+    if (typeof record.systemPrompt !== "string") {
       return { ok: false, error: "systemPrompt must be a string when provided" };
     }
-    if (payload.systemPrompt.trim().length > 0) {
-      systemPrompt = payload.systemPrompt;
+    if (record.systemPrompt.trim().length > 0) {
+      systemPrompt = record.systemPrompt;
     }
   }
   return {
     ok: true,
-    data: { appId: payload.appId.trim(), messages, systemPrompt },
+    data: { appId: record.appId.trim(), messages, systemPrompt },
   };
 }
 
-function applySystemPrompt(messages, systemPrompt) {
+function applySystemPrompt(
+  messages: readonly ChatMessage[],
+  systemPrompt?: string,
+): ChatMessage[] {
   if (typeof systemPrompt === "string" && systemPrompt.length > 0) {
     return [{ role: "system", content: systemPrompt }, ...messages];
   }
   return [...messages];
 }
 
-function extractArrayField(payload, key) {
+function extractArrayField<T>(payload: unknown, key: string): T[] {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return [];
-  const value = payload[key];
-  return Array.isArray(value) ? value : [];
+  const value = (payload as Record<string, unknown>)[key];
+  return Array.isArray(value) ? (value as T[]) : [];
 }
 
-function orderByPreference(ids, preferred) {
-  const ordered = [];
+function orderByPreference(ids: readonly string[], preferred: readonly string[]): string[] {
+  const ordered: string[] = [];
   for (const name of preferred) {
     if (ids.includes(name) && !ordered.includes(name)) ordered.push(name);
   }
@@ -337,7 +557,7 @@ function orderByPreference(ids, preferred) {
   return ordered;
 }
 
-function isLikelyChatModel(id) {
+function isLikelyChatModel(id: string): boolean {
   const lower = id.toLowerCase();
   return (
     !lower.includes("whisper") &&
@@ -350,7 +570,7 @@ function isLikelyChatModel(id) {
   );
 }
 
-function isDisallowedGeminiModel(id) {
+function isDisallowedGeminiModel(id: string): boolean {
   const lower = id.toLowerCase();
   return (
     lower === "gemini-flash-latest" ||
@@ -362,9 +582,9 @@ function isDisallowedGeminiModel(id) {
   );
 }
 
-function pickGeminiModels(payload) {
-  const models = extractArrayField(payload, "models");
-  const candidates = [];
+function pickGeminiModels(payload: unknown): string[] {
+  const models = extractArrayField<GeminiModelEntry>(payload, "models");
+  const candidates: string[] = [];
   for (const model of models) {
     if (
       !model ||
@@ -384,11 +604,11 @@ function pickGeminiModels(payload) {
     }
   }
   if (candidates.length === 0) return [];
-  const ordered = [];
+  const ordered: string[] = [];
   for (const preferred of GEMINI_PREFERRED_MODELS) {
     if (candidates.includes(preferred)) ordered.push(preferred);
   }
-  const nonSpecialized = (id) => {
+  const nonSpecialized = (id: string): boolean => {
     const lower = id.toLowerCase();
     return (
       !lower.includes("tts") &&
@@ -411,9 +631,9 @@ function pickGeminiModels(payload) {
   return ordered;
 }
 
-function extractActiveIds(payload) {
-  const models = extractArrayField(payload, "data");
-  const ids = [];
+function extractActiveIds(payload: unknown): string[] {
+  const models = extractArrayField<GenericOpenAIModelEntry>(payload, "data");
+  const ids: string[] = [];
   for (const model of models) {
     if (
       !model ||
@@ -429,38 +649,38 @@ function extractActiveIds(payload) {
   return ids;
 }
 
-function pickGroqModels(payload) {
+function pickGroqModels(payload: unknown): string[] {
   const activeIds = extractActiveIds(payload);
   if (activeIds.length === 0) return [];
   const chatIds = activeIds.filter(isLikelyChatModel);
   return orderByPreference(chatIds.length > 0 ? chatIds : activeIds, GROQ_PREFERRED_MODELS);
 }
 
-function pickMistralModels(payload) {
+function pickMistralModels(payload: unknown): string[] {
   const ids = extractActiveIds(payload);
   if (ids.length === 0) return [];
   const chatIds = ids.filter(isLikelyChatModel);
   return orderByPreference(chatIds.length > 0 ? chatIds : ids, MISTRAL_PREFERRED_MODELS);
 }
 
-function pickSambaNovaModels(payload) {
+function pickSambaNovaModels(payload: unknown): string[] {
   const ids = extractActiveIds(payload);
   if (ids.length === 0) return [];
   return orderByPreference(ids, SAMBANOVA_PREFERRED_MODELS);
 }
 
-function pickZaiModels(payload) {
+function pickZaiModels(payload: unknown): string[] {
   const ids = extractActiveIds(payload);
   if (ids.length === 0) return [];
   return orderByPreference(ids, ZAI_PREFERRED_MODELS);
 }
 
-function pickCohereModels(payload) {
+function pickCohereModels(payload: unknown): string[] {
   const entries = [
-    ...extractArrayField(payload, "models"),
-    ...extractArrayField(payload, "data"),
+    ...extractArrayField<CohereModelEntry>(payload, "models"),
+    ...extractArrayField<CohereModelEntry>(payload, "data"),
   ];
-  const ids = [];
+  const ids: string[] = [];
   for (const entry of entries) {
     if (!entry) continue;
     const raw =
@@ -476,10 +696,10 @@ function pickCohereModels(payload) {
   return orderByPreference(ids, COHERE_PREFERRED_MODELS);
 }
 
-function supportsTextOutput(model) {
-  const out = model?.architecture?.output_modalities;
+function supportsTextOutput(model: OpenRouterModelEntry): boolean {
+  const out = model.architecture?.output_modalities;
   if (Array.isArray(out)) return out.includes("text");
-  const modality = model?.architecture?.modality;
+  const modality = model.architecture?.modality;
   if (typeof modality === "string" && modality.length > 0) {
     const parts = modality.split("->");
     const outPart = parts.length > 1 ? parts[1] : parts[0];
@@ -488,8 +708,8 @@ function supportsTextOutput(model) {
   return true;
 }
 
-function pickOpenRouterModels(payload) {
-  const models = extractArrayField(payload, "data");
+function pickOpenRouterModels(payload: unknown): string[] {
+  const models = extractArrayField<OpenRouterModelEntry>(payload, "data");
   const freeModels = models.filter((model) => {
     if (!model || typeof model.id !== "string" || model.id.trim().length === 0) {
       return false;
@@ -501,14 +721,14 @@ function pickOpenRouterModels(payload) {
   });
   if (freeModels.length === 0) return [];
   const textFree = freeModels.filter(supportsTextOutput);
-  const chatIds = textFree.map((m) => m.id.trim()).filter(isLikelyChatModel);
-  const pool = chatIds.length > 0 ? chatIds : textFree.map((m) => m.id.trim());
+  const chatIds = textFree.map((m) => m.id!.trim()).filter(isLikelyChatModel);
+  const pool = chatIds.length > 0 ? chatIds : textFree.map((m) => m.id!.trim());
   return orderByPreference(pool, OPENROUTER_FALLBACK_MODELS);
 }
 
-function buildGeminiPayload(messages, model) {
-  const systemParts = [];
-  const contents = [];
+function buildGeminiPayload(messages: readonly ChatMessage[], model?: string): GeminiPayload {
+  const systemParts: string[] = [];
+  const contents: GeminiPayload["contents"] = [];
   for (const message of messages) {
     if (message.role === "system") {
       if (message.content.length > 0) systemParts.push(message.content);
@@ -519,14 +739,14 @@ function buildGeminiPayload(messages, model) {
       parts: [{ text: message.content }],
     });
   }
-  const generationConfig = {
+  const generationConfig: GeminiPayload["generationConfig"] = {
     temperature: GEMINI_TEMPERATURE,
     maxOutputTokens: GEMINI_MAX_OUTPUT_TOKENS,
   };
   if (typeof model === "string" && model.toLowerCase().includes("2.5")) {
     generationConfig.thinkingConfig = { thinkingBudget: 0 };
   }
-  const body = { contents, generationConfig };
+  const body: GeminiPayload = { contents, generationConfig };
   if (systemParts.length > 0) {
     body.systemInstruction = {
       parts: [{ text: systemParts.join("\n\n") }],
@@ -535,8 +755,12 @@ function buildGeminiPayload(messages, model) {
   return body;
 }
 
-function extractGeminiReply(payload) {
-  const parts = payload?.candidates?.[0]?.content?.parts;
+function extractGeminiReply(payload: unknown): string | null {
+  if (!payload || typeof payload !== "object") return null;
+  const candidates = (payload as { candidates?: unknown }).candidates;
+  if (!Array.isArray(candidates) || candidates.length === 0) return null;
+  const parts = (candidates[0] as { content?: { parts?: Array<{ text?: unknown }> } })?.content
+    ?.parts;
   if (!Array.isArray(parts)) return null;
   const text = parts
     .map((part) => (typeof part?.text === "string" ? part.text : ""))
@@ -544,8 +768,11 @@ function extractGeminiReply(payload) {
   return text.trim().length > 0 ? text : null;
 }
 
-function extractOpenAICompatibleReply(payload) {
-  const content = payload?.choices?.[0]?.message?.content;
+function extractOpenAICompatibleReply(payload: unknown): string | null {
+  if (!payload || typeof payload !== "object") return null;
+  const choices = (payload as { choices?: unknown }).choices;
+  if (!Array.isArray(choices) || choices.length === 0) return null;
+  const content = (choices[0] as { message?: { content?: unknown } })?.message?.content;
   if (typeof content === "string") {
     return content.trim().length > 0 ? content : null;
   }
@@ -553,8 +780,12 @@ function extractOpenAICompatibleReply(payload) {
     const joined = content
       .map((item) => {
         if (typeof item === "string") return item;
-        if (item && typeof item === "object" && typeof item.text === "string") {
-          return item.text;
+        if (
+          item &&
+          typeof item === "object" &&
+          typeof (item as { text?: unknown }).text === "string"
+        ) {
+          return (item as { text: string }).text;
         }
         return "";
       })
@@ -564,23 +795,38 @@ function extractOpenAICompatibleReply(payload) {
   return null;
 }
 
-function extractCohereReply(payload) {
-  const content = payload?.message?.content;
+function extractCohereReply(payload: unknown): string | null {
+  if (!payload || typeof payload !== "object") return null;
+  const message = (payload as { message?: unknown }).message;
+  if (!message || typeof message !== "object") return null;
+  const content = (message as { content?: unknown }).content;
   if (!Array.isArray(content) || content.length === 0) return null;
-  if (typeof content[0]?.text === "string" && content[0].text.trim().length > 0) {
-    return content[0].text;
+  const firstText = (content[0] as { text?: unknown })?.text;
+  if (typeof firstText === "string" && firstText.trim().length > 0) {
+    return firstText;
   }
   const joined = content
-    .map((item) => (typeof item?.text === "string" ? item.text : ""))
+    .map((item) =>
+      item && typeof item === "object" && typeof (item as { text?: unknown }).text === "string"
+        ? (item as { text: string }).text
+        : "",
+    )
     .join("");
   return joined.trim().length > 0 ? joined : null;
 }
 
-function extractErrorMessage(rawText, status, allSecrets) {
+function extractErrorMessage(
+  rawText: string,
+  status: number,
+  allSecrets: readonly string[],
+): string {
   const fallback = `HTTP ${status}`;
   if (!rawText) return fallback;
   try {
-    const parsed = JSON.parse(rawText);
+    const parsed = JSON.parse(rawText) as {
+      error?: string | { message?: string };
+      message?: string;
+    };
     if (typeof parsed.error === "string" && parsed.error.trim().length > 0) {
       return truncateAndRedact(parsed.error, allSecrets);
     }
@@ -601,7 +847,11 @@ function extractErrorMessage(rawText, status, allSecrets) {
   return truncateAndRedact(rawText, allSecrets) || fallback;
 }
 
-function getKeyStatus(slotId, key, nowMs) {
+function getKeyStatus(
+  slotId: string,
+  key: string,
+  nowMs: number,
+): { status: KeyStatus; cooldownRemainingSec: number } {
   if (!isValidLookingKey(key)) {
     return { status: "invalid", cooldownRemainingSec: 0 };
   }
@@ -616,10 +866,15 @@ function getKeyStatus(slotId, key, nowMs) {
   };
 }
 
-function buildKeyStatusSummary(env) {
+function buildKeyStatusSummary(env: Env): {
+  providers: ProviderName[];
+  totalKeys: number;
+  validKeys: number;
+  keys: KeyStatusEntry[];
+} {
   const nowMs = Date.now();
-  const keys = [];
-  const providers = [];
+  const keys: KeyStatusEntry[] = [];
+  const providers: ProviderName[] = [];
   let validKeys = 0;
 
   for (const provider of PROVIDER_ORDER) {
@@ -642,7 +897,7 @@ function buildKeyStatusSummary(env) {
   return { providers, totalKeys: keys.length, validKeys, keys };
 }
 
-function markCooldownForStatus(slotId, status) {
+function markCooldownForStatus(slotId: string, status: number): void {
   if (status === 503 || status === 504) return;
   const nowMs = Date.now();
   if (status === 401 || status === 403) {
@@ -652,7 +907,7 @@ function markCooldownForStatus(slotId, status) {
   }
 }
 
-function isModelInCooldown(slotId, model, nowMs) {
+function isModelInCooldown(slotId: string, model: string, nowMs: number): boolean {
   const cacheKey = `${slotId}:${model}`;
   const until = modelCooldowns.get(cacheKey);
   if (until === undefined) return false;
@@ -663,27 +918,38 @@ function isModelInCooldown(slotId, model, nowMs) {
   return true;
 }
 
-function cooldownModel(slotId, model) {
+function cooldownModel(slotId: string, model: string): void {
   modelCooldowns.set(`${slotId}:${model}`, Date.now() + OPENROUTER_MODEL_COOLDOWN_MS);
 }
 
-function describeThrownError(err, allSecrets) {
+function describeThrownError(
+  err: unknown,
+  allSecrets: readonly string[],
+): { status: number; message: string } {
   if (err && typeof err === "object") {
-    if (err.name === "TimeoutError" || err.name === "AbortError") {
+    const name = (err as { name?: unknown }).name;
+    if (name === "TimeoutError" || name === "AbortError") {
       return { status: 504, message: "Upstream request timed out" };
     }
-    if (typeof err.message === "string" && err.message.length > 0) {
-      return { status: 502, message: truncateAndRedact(err.message, allSecrets) };
+    const msg = (err as { message?: unknown }).message;
+    if (typeof msg === "string" && msg.length > 0) {
+      return { status: 502, message: truncateAndRedact(msg, allSecrets) };
     }
   }
   return { status: 502, message: "Upstream network error" };
 }
 
-function getModelCacheKey(provider, slotId) {
+function getModelCacheKey(provider: ProviderName, slotId: string): string {
   return provider === "openrouter" ? provider : slotId;
 }
 
-async function discoverModels(provider, key, slotId, forceRefresh, allSecrets) {
+async function discoverModels(
+  provider: ProviderName,
+  key: string,
+  slotId: string,
+  forceRefresh: boolean,
+  allSecrets: readonly string[],
+): Promise<DiscoverySuccess | UpstreamCallError> {
   const cacheKey = getModelCacheKey(provider, slotId);
   const nowMs = Date.now();
   if (!forceRefresh) {
@@ -693,9 +959,9 @@ async function discoverModels(provider, key, slotId, forceRefresh, allSecrets) {
     }
   }
 
-  let url;
-  const headers = {};
-  let picker;
+  let url: string;
+  const headers: Record<string, string> = {};
+  let picker: (payload: unknown) => string[];
 
   switch (provider) {
     case "gemini":
@@ -731,11 +997,9 @@ async function discoverModels(provider, key, slotId, forceRefresh, allSecrets) {
       url = "https://openrouter.ai/api/v1/models";
       picker = pickOpenRouterModels;
       break;
-    default:
-      return { ok: false, status: 500, message: "Unknown provider" };
   }
 
-  let response;
+  let response: Response;
   try {
     response = await fetch(url, {
       method: "GET",
@@ -778,7 +1042,7 @@ async function discoverModels(provider, key, slotId, forceRefresh, allSecrets) {
     };
   }
 
-  let payload;
+  let payload: unknown;
   try {
     payload = await response.json();
   } catch {
@@ -804,11 +1068,17 @@ async function discoverModels(provider, key, slotId, forceRefresh, allSecrets) {
   return { ok: true, models: chosen };
 }
 
-async function invokeProviderChat(provider, key, model, messages, allSecrets) {
-  let url;
-  const headers = { "Content-Type": "application/json" };
-  let body;
-  let extractor;
+async function invokeProviderChat(
+  provider: ProviderName,
+  key: string,
+  model: string,
+  messages: readonly ChatMessage[],
+  allSecrets: readonly string[],
+): Promise<ChatSuccess | UpstreamCallError> {
+  let url: string;
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  let body: unknown;
+  let extractor: (payload: unknown) => string | null;
 
   switch (provider) {
     case "gemini":
@@ -854,11 +1124,9 @@ async function invokeProviderChat(provider, key, model, messages, allSecrets) {
       body = { model, messages };
       extractor = extractOpenAICompatibleReply;
       break;
-    default:
-      return { ok: false, status: 500, message: "Unknown provider" };
   }
 
-  let response;
+  let response: Response;
   try {
     response = await fetch(url, {
       method: "POST",
@@ -880,7 +1148,7 @@ async function invokeProviderChat(provider, key, model, messages, allSecrets) {
     };
   }
 
-  let payload;
+  let payload: unknown;
   try {
     payload = await response.json();
   } catch {
@@ -894,7 +1162,13 @@ async function invokeProviderChat(provider, key, model, messages, allSecrets) {
   return { ok: true, reply };
 }
 
-async function runWithRotation(messages, env) {
+async function runWithRotation(
+  messages: readonly ChatMessage[],
+  env: Env,
+): Promise<
+  | { ok: true; result: GatewaySuccessResponse }
+  | { ok: false; error: string; details: ProviderErrorDetail[] }
+> {
   const allSecrets = getAllSecrets(env);
   if (allSecrets.length === 0) {
     return {
@@ -904,7 +1178,7 @@ async function runWithRotation(messages, env) {
     };
   }
 
-  const details = [];
+  const details: ProviderErrorDetail[] = [];
 
   for (const provider of PROVIDER_ORDER) {
     const keys = getProviderKeys(env, provider);
@@ -938,7 +1212,7 @@ async function runWithRotation(messages, env) {
       }
 
       if (provider === "openrouter") {
-        const ordered = [];
+        const ordered: string[] = [];
         for (const candidate of [...discovery.models, ...OPENROUTER_FALLBACK_MODELS]) {
           if (!ordered.includes(candidate)) ordered.push(candidate);
         }
@@ -953,7 +1227,7 @@ async function runWithRotation(messages, env) {
           });
           continue;
         }
-        let lastError = null;
+        let lastError: UpstreamCallError | null = null;
         let hitRateLimitOnAll = true;
         let stopKey = false;
         for (const candidate of activeCandidates) {
@@ -1010,7 +1284,7 @@ async function runWithRotation(messages, env) {
       }
 
       if (provider === "gemini") {
-        let lastError = null;
+        let lastError: UpstreamCallError | null = null;
         let refreshedOnce = false;
         for (let i = 0; i < discovery.models.length; i++) {
           const model = discovery.models[i];
@@ -1059,7 +1333,7 @@ async function runWithRotation(messages, env) {
       }
 
       if (provider === "zai") {
-        let lastError = null;
+        let lastError: UpstreamCallError | null = null;
         for (const model of discovery.models) {
           const completion = await invokeProviderChat(
             provider,
@@ -1149,8 +1423,467 @@ async function runWithRotation(messages, env) {
   };
 }
 
+function getBusKv(env: Env): KvNamespaceLike | null {
+  const kv = env?.BUS_KV;
+  if (
+    kv &&
+    typeof kv === "object" &&
+    typeof kv.get === "function" &&
+    typeof kv.put === "function"
+  ) {
+    return kv;
+  }
+  return null;
+}
+
+function normalizeStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item === "string") {
+      const trimmed = item.trim();
+      if (trimmed.length > 0 && !out.includes(trimmed)) {
+        out.push(trimmed);
+      }
+    }
+  }
+  return out;
+}
+
+function pruneBusMemoryMaps(nowMs: number): void {
+  for (const [app, record] of busRegistry) {
+    if (!record || nowMs >= record.expiresAt) {
+      busRegistry.delete(app);
+    }
+  }
+  if (busDedupe.size > 4096) {
+    for (const [id, expiresAt] of busDedupe) {
+      if (nowMs >= expiresAt) {
+        busDedupe.delete(id);
+      }
+    }
+  }
+}
+
+async function busPutAnnouncement(
+  kv: KvNamespaceLike | null,
+  entry: BusAnnouncement,
+  nowMs: number,
+): Promise<void> {
+  if (kv) {
+    await kv.put(`${BUS_REG_PREFIX}${entry.app}`, JSON.stringify(entry), {
+      expirationTtl: BUS_TTL_SEC,
+    });
+    return;
+  }
+  pruneBusMemoryMaps(nowMs);
+  busRegistry.set(entry.app, { entry, expiresAt: nowMs + BUS_TTL_MS });
+}
+
+async function busListAnnouncements(
+  kv: KvNamespaceLike | null,
+  nowMs: number,
+): Promise<BusAnnouncement[]> {
+  if (kv && typeof kv.list === "function") {
+    const entries: BusAnnouncement[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await kv.list(
+        cursor ? { prefix: BUS_REG_PREFIX, cursor } : { prefix: BUS_REG_PREFIX },
+      );
+      const keys = Array.isArray(page?.keys) ? page.keys : [];
+      for (const meta of keys) {
+        if (!meta || typeof meta.name !== "string") continue;
+        const raw = await kv.get(meta.name);
+        if (!raw) continue;
+        try {
+          const parsed = JSON.parse(raw) as BusAnnouncement;
+          if (parsed && typeof parsed.app === "string") {
+            entries.push(parsed);
+          }
+        } catch {
+          // Ignore corrupted registry entries.
+        }
+      }
+      cursor = page && !page.list_complete ? page.cursor : undefined;
+    } while (cursor);
+    return entries.sort((a, b) => (b.lastSeen || 0) - (a.lastSeen || 0));
+  }
+  pruneBusMemoryMaps(nowMs);
+  return Array.from(busRegistry.values())
+    .map((record) => record.entry)
+    .sort((a, b) => (b.lastSeen || 0) - (a.lastSeen || 0));
+}
+
+async function busHasDedupe(
+  kv: KvNamespaceLike | null,
+  id: string,
+  nowMs: number,
+): Promise<boolean> {
+  if (kv) {
+    const existing = await kv.get(`${BUS_DEDUPE_PREFIX}${id}`);
+    return existing !== null && existing !== undefined;
+  }
+  const expiresAt = busDedupe.get(id);
+  if (expiresAt === undefined) return false;
+  if (nowMs >= expiresAt) {
+    busDedupe.delete(id);
+    return false;
+  }
+  return true;
+}
+
+async function busSetDedupe(
+  kv: KvNamespaceLike | null,
+  id: string,
+  nowMs: number,
+): Promise<void> {
+  if (kv) {
+    await kv.put(`${BUS_DEDUPE_PREFIX}${id}`, "1", {
+      expirationTtl: BUS_TTL_SEC,
+    });
+    return;
+  }
+  pruneBusMemoryMaps(nowMs);
+  busDedupe.set(id, nowMs + BUS_TTL_MS);
+}
+
+async function busReadQueue(
+  kv: KvNamespaceLike | null,
+  target: string,
+  nowMs: number,
+): Promise<StoredBusIntent[]> {
+  let items: StoredBusIntent[] = [];
+  if (kv) {
+    const raw = await kv.get(`${BUS_QUEUE_PREFIX}${target}`);
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        if (Array.isArray(parsed)) items = parsed as StoredBusIntent[];
+      } catch {
+        items = [];
+      }
+    }
+  } else {
+    const existing = busQueues.get(target);
+    if (Array.isArray(existing)) items = existing;
+  }
+  return items.filter(
+    (item) => item && typeof item === "object" && (!item._expiresAt || nowMs < item._expiresAt),
+  );
+}
+
+async function busWriteQueue(
+  kv: KvNamespaceLike | null,
+  target: string,
+  items: StoredBusIntent[],
+): Promise<void> {
+  const trimmed = items.slice(-BUS_MAX_QUEUE_SIZE);
+  if (kv) {
+    if (trimmed.length === 0 && typeof kv.delete === "function") {
+      await kv.delete(`${BUS_QUEUE_PREFIX}${target}`);
+    } else {
+      await kv.put(`${BUS_QUEUE_PREFIX}${target}`, JSON.stringify(trimmed), {
+        expirationTtl: BUS_TTL_SEC,
+      });
+    }
+    return;
+  }
+  if (trimmed.length === 0) {
+    busQueues.delete(target);
+  } else {
+    busQueues.set(target, trimmed);
+  }
+}
+
+async function busEnqueue(
+  kv: KvNamespaceLike | null,
+  target: string,
+  storedItem: StoredBusIntent,
+  nowMs: number,
+): Promise<void> {
+  const queue = await busReadQueue(kv, target, nowMs);
+  queue.push(storedItem);
+  await busWriteQueue(kv, target, queue);
+}
+
+function stripInternalBusFields(item: StoredBusIntent): BusIntent {
+  return {
+    id: item.id,
+    from: item.from,
+    to: item.to,
+    type: item.type,
+    payload: item.payload,
+    requiresConfirm: item.requiresConfirm,
+    priority: item.priority,
+    ts: item.ts,
+    ttl: item.ttl,
+    offlineCapable: item.offlineCapable,
+  };
+}
+
+function validateBusAnnounce(
+  payload: unknown,
+  nowMs: number,
+): { ok: true; data: BusAnnouncement } | { ok: false; error: string } {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return { ok: false, error: "Request body must be a JSON object" };
+  }
+  const record = payload as Record<string, unknown>;
+  if (typeof record.app !== "string" || record.app.trim().length === 0) {
+    return { ok: false, error: "app must be a non-empty string" };
+  }
+  if (typeof record.name !== "string" || record.name.trim().length === 0) {
+    return { ok: false, error: "name must be a non-empty string" };
+  }
+  const app = record.app.trim();
+  const name = record.name.trim();
+  if (app.length > 128 || name.length > 128) {
+    return { ok: false, error: "app and name must be 128 characters or fewer" };
+  }
+  const ts = typeof record.ts === "number" && Number.isFinite(record.ts) ? record.ts : nowMs;
+  return {
+    ok: true,
+    data: {
+      app,
+      name,
+      capabilities: normalizeStringArray(record.capabilities),
+      listensTo: normalizeStringArray(record.listensTo),
+      lastSeen: ts > 0 ? Math.max(ts, nowMs) : nowMs,
+    },
+  };
+}
+
+function validateBusIntent(
+  payload: unknown,
+  nowMs: number,
+): { ok: true; data: BusIntent } | { ok: false; error: string } {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return { ok: false, error: "Request body must be a JSON object" };
+  }
+  const record = payload as Record<string, unknown>;
+  const requiredFields = ["id", "from", "to", "type"] as const;
+  for (const field of requiredFields) {
+    const val = record[field];
+    if (typeof val !== "string" || val.trim().length === 0) {
+      return { ok: false, error: `${field} must be a non-empty string` };
+    }
+  }
+  const id = (record.id as string).trim();
+  const from = (record.from as string).trim();
+  const to = (record.to as string).trim();
+  const type = (record.type as string).trim();
+  const ts = typeof record.ts === "number" && Number.isFinite(record.ts) ? record.ts : nowMs;
+  const ttl =
+    typeof record.ttl === "number" && Number.isFinite(record.ttl) && record.ttl > 0
+      ? record.ttl
+      : BUS_TTL_SEC;
+  const priority =
+    typeof record.priority === "string" || typeof record.priority === "number"
+      ? record.priority
+      : "normal";
+
+  return {
+    ok: true,
+    data: {
+      id,
+      from,
+      to,
+      type,
+      payload: record.payload === undefined ? {} : record.payload,
+      requiresConfirm: Boolean(record.requiresConfirm),
+      priority,
+      ts,
+      ttl,
+      offlineCapable: Boolean(record.offlineCapable),
+    },
+  };
+}
+
+async function handleBusRequest(
+  request: Request,
+  env: Env,
+  url: URL,
+  path: string,
+  method: string,
+): Promise<Response> {
+  const nowMs = Date.now();
+  const clientIp = request.headers.get("cf-connecting-ip")?.trim() || "unknown";
+  if (!checkRateLimit(busIpRateLimits, clientIp, BUS_MAX_IP_REQUESTS_PER_MIN, nowMs)) {
+    return jsonResponse({ error: "Rate limit exceeded for IP" }, 429);
+  }
+
+  const kv = getBusKv(env);
+
+  if (path === "/bus/announce" && method === "POST") {
+    const bodyResult = await readTextWithByteLimit(request, BUS_MAX_BODY_BYTES);
+    if (!bodyResult.ok) {
+      return jsonResponse(
+        {
+          error:
+            bodyResult.status === 413
+              ? "Request body exceeds 10KB limit"
+              : bodyResult.error,
+        },
+        bodyResult.status,
+      );
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(bodyResult.text);
+    } catch {
+      return jsonResponse({ error: "Invalid JSON body" }, 400);
+    }
+    const validation = validateBusAnnounce(parsed, nowMs);
+    if (!validation.ok) {
+      return jsonResponse({ error: validation.error }, 400);
+    }
+    if (
+      !checkRateLimit(
+        busAppRateLimits,
+        validation.data.app,
+        BUS_MAX_APP_REQUESTS_PER_MIN,
+        nowMs,
+      )
+    ) {
+      return jsonResponse({ error: "Rate limit exceeded for app" }, 429);
+    }
+    await busPutAnnouncement(kv, validation.data, nowMs);
+    return jsonResponse({ status: "ok" }, 200);
+  }
+
+  if (path === "/bus/registry" && method === "GET") {
+    const apps = await busListAnnouncements(kv, nowMs);
+    return jsonResponse({ status: "ok", apps }, 200);
+  }
+
+  if (path === "/bus/relay" && method === "POST") {
+    const bodyResult = await readTextWithByteLimit(request, BUS_MAX_BODY_BYTES);
+    if (!bodyResult.ok) {
+      return jsonResponse(
+        {
+          error:
+            bodyResult.status === 413
+              ? "Request body exceeds 10KB limit"
+              : bodyResult.error,
+        },
+        bodyResult.status,
+      );
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(bodyResult.text);
+    } catch {
+      return jsonResponse({ error: "Invalid JSON body" }, 400);
+    }
+    const validation = validateBusIntent(parsed, nowMs);
+    if (!validation.ok) {
+      return jsonResponse({ error: validation.error }, 400);
+    }
+    const intent = validation.data;
+    if (!checkRateLimit(busAppRateLimits, intent.from, BUS_MAX_APP_REQUESTS_PER_MIN, nowMs)) {
+      return jsonResponse({ error: "Rate limit exceeded for from app" }, 429);
+    }
+
+    if (await busHasDedupe(kv, intent.id, nowMs)) {
+      return jsonResponse({ status: "delivered", intentId: intent.id }, 200);
+    }
+    await busSetDedupe(kv, intent.id, nowMs);
+
+    const stored: StoredBusIntent = { ...intent, _expiresAt: nowMs + BUS_TTL_MS };
+
+    if (intent.to === "*") {
+      const registered = await busListAnnouncements(kv, nowMs);
+      for (const appEntry of registered) {
+        if (appEntry.app !== intent.from) {
+          await busEnqueue(kv, appEntry.app, stored, nowMs);
+        }
+      }
+      await busEnqueue(kv, "*", { ...stored, _deliveredTo: [] }, nowMs);
+      return jsonResponse({ status: "queued", intentId: intent.id }, 200);
+    }
+
+    await busEnqueue(kv, intent.to, stored, nowMs);
+    return jsonResponse({ status: "queued", intentId: intent.id }, 200);
+  }
+
+  if (path === "/bus/poll" && method === "GET") {
+    const app = (url.searchParams.get("app") ?? "").trim();
+    if (app.length === 0) {
+      return jsonResponse({ error: "app query parameter is required" }, 400);
+    }
+    const rawSince = url.searchParams.get("since");
+    const since = rawSince !== null && Number.isFinite(Number(rawSince)) ? Number(rawSince) : 0;
+    const rawLimit = url.searchParams.get("limit");
+    let limit =
+      rawLimit !== null && Number.isFinite(Number(rawLimit))
+        ? Math.floor(Number(rawLimit))
+        : BUS_DEFAULT_POLL_LIMIT;
+    if (limit < 1) limit = 1;
+    if (limit > BUS_MAX_POLL_LIMIT) limit = BUS_MAX_POLL_LIMIT;
+
+    const directQueue = await busReadQueue(kv, app, nowMs);
+    const directMatched: StoredBusIntent[] = [];
+    const directRemaining: StoredBusIntent[] = [];
+    const deliveredIds = new Set<string>();
+
+    for (const item of directQueue) {
+      if (item.ts > since && directMatched.length < limit) {
+        directMatched.push(item);
+        deliveredIds.add(item.id);
+      } else {
+        directRemaining.push(item);
+      }
+    }
+
+    if (directMatched.length > 0 || directRemaining.length !== directQueue.length) {
+      await busWriteQueue(kv, app, directRemaining);
+    }
+
+    const broadcastQueue = await busReadQueue(kv, "*", nowMs);
+    const broadcastMatched: StoredBusIntent[] = [];
+    let broadcastDirty = false;
+    const updatedBroadcast: StoredBusIntent[] = [];
+
+    for (const item of broadcastQueue) {
+      const seenBy = Array.isArray(item._deliveredTo) ? item._deliveredTo : [];
+      if (deliveredIds.has(item.id) && !seenBy.includes(app)) {
+        updatedBroadcast.push({ ...item, _deliveredTo: [...seenBy, app] });
+        broadcastDirty = true;
+        continue;
+      }
+      const alreadyDeliveredHere = deliveredIds.has(item.id) || seenBy.includes(app);
+      if (
+        item.from !== app &&
+        !alreadyDeliveredHere &&
+        item.ts > since &&
+        directMatched.length + broadcastMatched.length < limit
+      ) {
+        broadcastMatched.push(item);
+        deliveredIds.add(item.id);
+        updatedBroadcast.push({ ...item, _deliveredTo: [...seenBy, app] });
+        broadcastDirty = true;
+      } else {
+        updatedBroadcast.push(item);
+      }
+    }
+
+    if (broadcastDirty) {
+      await busWriteQueue(kv, "*", updatedBroadcast);
+    }
+
+    const intents = [...directMatched, ...broadcastMatched]
+      .sort((a, b) => a.ts - b.ts)
+      .map(stripInternalBusFields);
+
+    return jsonResponse({ app, intents, ts: nowMs }, 200);
+  }
+
+  return jsonResponse({ error: "Not found" }, 404);
+}
+
 export default {
-  async fetch(request, env, ctx) {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContextLike): Promise<Response> {
     void ctx;
     const url = new URL(request.url);
     const path = url.pathname;
@@ -1158,6 +1891,10 @@ export default {
 
     if (method === "OPTIONS") {
       return preflightResponse();
+    }
+
+    if (path.startsWith("/bus/")) {
+      return handleBusRequest(request, env, url, path, method);
     }
 
     const clientIp = request.headers.get("cf-connecting-ip")?.trim() || "unknown";
@@ -1185,10 +1922,7 @@ export default {
       if (!isAuthorizedDebugToken(url, env)) {
         return jsonResponse({ error: "Unauthorized" }, 401);
       }
-      const result = await runWithRotation(
-        [{ role: "user", content: TEST_PROMPT }],
-        env,
-      );
+      const result = await runWithRotation([{ role: "user", content: TEST_PROMPT }], env);
       if (!result.ok) {
         return jsonResponse({ error: result.error, details: result.details }, 503);
       }
@@ -1200,7 +1934,7 @@ export default {
       if (!bodyResult.ok) {
         return jsonResponse({ error: bodyResult.error }, bodyResult.status);
       }
-      let parsed;
+      let parsed: unknown;
       try {
         parsed = JSON.parse(bodyResult.text);
       } catch {

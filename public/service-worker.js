@@ -1,5 +1,5 @@
 /* رفيق Rafeeq — Service Worker (production only) */
-const CACHE_NAME = "rafeeq-ai-v2";
+const CACHE_NAME = "rafeeq-ai-v3";
 const GATEWAY_ORIGIN = "https://eco-gateway.logicart.workers.dev";
 const APP_SHELL = [
   "/",

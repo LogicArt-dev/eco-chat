@@ -2,3 +2,8 @@ name = "eco-gateway"
 main = "src/index.ts"
 compatibility_date = "2025-01-01"
 workers_dev = true
+
+# Optional KV namespace for persistent LogicArt Family Bus sync (falls back to in-memory Map if unbound):
+# [[kv_namespaces]]
+# binding = "BUS_KV"
+# id = "YOUR_BUS_KV_NAMESPACE_ID"
