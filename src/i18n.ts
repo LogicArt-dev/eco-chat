@@ -54,6 +54,38 @@ export type UiCopy = {
   installIOSStep2: string;
   untitledChat: string;
   quickPromptsLabel: string;
+  attachFile: string;
+  dropFilesHint: string;
+  removeAttachment: string;
+  attachmentsTooLarge: string;
+  speakMessage: string;
+  stopSpeaking: string;
+  downloadCode: string;
+  runCode: string;
+  closePreview: string;
+  rerunCode: string;
+  diagnoseProblem: string;
+  settingsLabel: string;
+  settingsGeneral: string;
+  settingsMemory: string;
+  settingsAppearance: string;
+  settingsAbout: string;
+  userNameLabel: string;
+  userNamePlaceholder: string;
+  dialectLabel: string;
+  dialectMsr: string;
+  dialectFusha: string;
+  dialectEn: string;
+  autoSpeakLabel: string;
+  codeModeLabel: string;
+  memoryBackupExport: string;
+  memoryImport: string;
+  memoryClearAll: string;
+  memoryClearConfirm: string;
+  memoryEmpty: string;
+  memoryLearnedToast: string;
+  dialectDetectedHint: string;
+  savePreference: string;
 };
 
 const COPY: Record<Lang, UiCopy> = {
@@ -109,6 +141,38 @@ const COPY: Record<Lang, UiCopy> = {
     installIOSStep2: "2. اختر «إضافة إلى الشاشة الرئيسية».",
     untitledChat: "محادثة جديدة",
     quickPromptsLabel: "اقتراحات سريعة",
+    attachFile: "إرفاق ملف",
+    dropFilesHint: "أفلت الملفات هنا",
+    removeAttachment: "إزالة المرفق",
+    attachmentsTooLarge: "إجمالي حجم المرفقات يتجاوز 12 MB — احذف بعض الملفات وحاول مجدداً.",
+    speakMessage: "قراءة بصوت عالٍ",
+    stopSpeaking: "إيقاف القراءة",
+    downloadCode: "تحميل",
+    runCode: "▶ تشغيل",
+    closePreview: "إغلاق المعاينة",
+    rerunCode: "إعادة التشغيل",
+    diagnoseProblem: "شخّص المشكلة",
+    settingsLabel: "الإعدادات",
+    settingsGeneral: "عام",
+    settingsMemory: "الذاكرة",
+    settingsAppearance: "المظهر",
+    settingsAbout: "عن التطبيق",
+    userNameLabel: "اسم المستخدم",
+    userNamePlaceholder: "مثال: أحمد",
+    dialectLabel: "اللهجة",
+    dialectMsr: "مصري",
+    dialectFusha: "فصحى",
+    dialectEn: "English",
+    autoSpeakLabel: "القراءة الصوتية التلقائية للردود",
+    codeModeLabel: "وضع الكود (كود كامل بلا شرح طويل)",
+    memoryBackupExport: "نسخ احتياطي (JSON)",
+    memoryImport: "استيراد",
+    memoryClearAll: "نسيان الكل",
+    memoryClearConfirm: "هل تريد حذف كل ذاكرة رفيق نهائياً؟",
+    memoryEmpty: "لا توجد عناصر محفوظة في الذاكرة بعد.",
+    memoryLearnedToast: "تم التعلم من التصحيح",
+    dialectDetectedHint: "تم التبديل للمصري في هذا الرد. هل تريد حفظها كلهجتك الافتراضية؟",
+    savePreference: "حفظ التفضيل",
   },
   en: {
     brandName: "رفيق Rafeeq",
@@ -162,6 +226,38 @@ const COPY: Record<Lang, UiCopy> = {
     installIOSStep2: "2. Select Add to Home Screen.",
     untitledChat: "New chat",
     quickPromptsLabel: "Quick suggestions",
+    attachFile: "Attach file",
+    dropFilesHint: "Drop files here",
+    removeAttachment: "Remove attachment",
+    attachmentsTooLarge: "Total attachments exceed 12 MB. Remove a file and try again.",
+    speakMessage: "Read aloud",
+    stopSpeaking: "Stop reading",
+    downloadCode: "Download",
+    runCode: "▶ Run",
+    closePreview: "Close preview",
+    rerunCode: "Rerun",
+    diagnoseProblem: "Diagnose issue",
+    settingsLabel: "Settings",
+    settingsGeneral: "General",
+    settingsMemory: "Memory",
+    settingsAppearance: "Appearance",
+    settingsAbout: "About",
+    userNameLabel: "Your name",
+    userNamePlaceholder: "e.g. Ahmed",
+    dialectLabel: "Dialect",
+    dialectMsr: "Egyptian",
+    dialectFusha: "Fusha",
+    dialectEn: "English",
+    autoSpeakLabel: "Auto-speak assistant replies",
+    codeModeLabel: "Code mode (complete code, brief text)",
+    memoryBackupExport: "Backup (JSON)",
+    memoryImport: "Import",
+    memoryClearAll: "Forget all",
+    memoryClearConfirm: "Delete all stored Rafeeq memory permanently?",
+    memoryEmpty: "No saved memory items yet.",
+    memoryLearnedToast: "Learned from correction",
+    dialectDetectedHint: "Switched to Egyptian Arabic for this reply. Save as default?",
+    savePreference: "Save preference",
   },
 };
 

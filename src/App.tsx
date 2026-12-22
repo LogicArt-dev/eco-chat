@@ -6,15 +6,23 @@ import {
   loadAppsRegistry,
   type AppsRegistry,
 } from "./appConfig";
-import { AboutModal } from "./components/AboutModal";
 import { ChatHeader } from "./components/ChatHeader";
 import { Composer } from "./components/Composer";
 import { ErrorBanner } from "./components/ErrorBanner";
 import { MessageList } from "./components/MessageList";
+import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import { MAX_STORED_MESSAGES } from "./config";
 import { useOnlineStatus } from "./hooks/usePWAInstall";
 import { getCopy } from "./i18n";
+import {
+  composeMessageWithAttachments,
+  exceedsTotalAttachmentLimit,
+  sanitizeAttachmentsForGateway,
+  toStoredAttachmentPreviews,
+  type ChatAttachment,
+  type GatewayAttachment,
+} from "./utils/attachments";
 import {
   createId,
   createSessionMeta,
@@ -35,6 +43,30 @@ import {
   type ChatMessage,
   type ChatSessionMeta,
 } from "./utils/chat";
+import {
+  MEMORY_CAPS,
+  buildMemoryContext,
+  capLru,
+  detectCorrection,
+  detectExplicitFact,
+  detectPreferenceRule,
+  emptyMemorySnapshot,
+  loadMemorySnapshot,
+  parseSummaryJson,
+  saveMemorySnapshot,
+  type MemorySnapshot,
+} from "./utils/memory";
+import {
+  buildDiagnosticsMessage,
+  composeSystemPrompt,
+  isDiagnosticsMessage,
+  loadSettings,
+  resolveEffectiveDialect,
+  saveSettings,
+  type Dialect,
+  type UserSettings,
+} from "./utils/settings";
+import { prefersReducedMotion, speakText, stopSpeaking } from "./utils/speech";
 
 function initWorkspaceState(
   initialAppId: string,
@@ -76,6 +108,13 @@ function initWorkspaceState(
   };
 }
 
+interface PendingRequestMeta {
+  history: ChatMessage[];
+  systemPromptOverride?: string;
+  dialect: Dialect;
+  attachments?: GatewayAttachment[];
+}
+
 export function App() {
   const [registry, setRegistry] = useState<AppsRegistry>(APP_CONFIG);
   const [registryLoaded, setRegistryLoaded] = useState(false);
@@ -110,14 +149,53 @@ export function App() {
     !isEmbed && typeof window !== "undefined" ? window.innerWidth > 820 : false
   );
 
+  const [settings, setSettings] = useState<UserSettings>(() => loadSettings());
+  const [memory, setMemory] = useState<MemorySnapshot>(() => emptyMemorySnapshot());
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
+
   const [draft, setDraft] = useState("");
+  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [focusSignal, setFocusSignal] = useState(0);
-  const [aboutOpen, setAboutOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<ChatErrorState | null>(null);
+  const [speakingId, setSpeakingId] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [dialectHintPending, setDialectHintPending] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
-  const lastAttemptRef = useRef<ChatMessage[] | null>(null);
+  const lastAttemptRef = useRef<PendingRequestMeta | null>(null);
+  const memoryRef = useRef<MemorySnapshot>(memory);
+  const toastTimerRef = useRef<number | null>(null);
+  const summaryInFlightRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    memoryRef.current = memory;
+  }, [memory]);
+
+  const showToast = (text: string) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setToast(text);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 3200);
+  };
+
+  // Load personal memory snapshot from IndexedDB (with localStorage fallback) on mount
+  useEffect(() => {
+    let active = true;
+    void loadMemorySnapshot().then((snap) => {
+      if (!active) return;
+      memoryRef.current = snap;
+      setMemory(snap);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Runtime fetch /apps.json once and merge with built-in defaults
   useEffect(() => {
@@ -166,7 +244,8 @@ export function App() {
     urlParams.appStatus === "unknown" && isExplicitApp
       ? FALLBACK_APP_ID
       : resolveAppId(activeSession?.appId ?? initialAppId, registry, fallbackTarget);
-  const activeAppConfig = registry[activeAppId] ?? registry[FALLBACK_APP_ID] ?? APP_CONFIG[DEFAULT_APP_ID];
+  const activeAppConfig =
+    registry[activeAppId] ?? registry[FALLBACK_APP_ID] ?? APP_CONFIG[DEFAULT_APP_ID];
 
   // Reliably sync Logic/Art mode, language, and direction on <html>
   useEffect(() => {
@@ -187,6 +266,10 @@ export function App() {
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
+      stopSpeaking();
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
     };
   }, []);
 
@@ -196,9 +279,73 @@ export function App() {
     saveSessionsIndex(sorted);
   };
 
+  const commitMemory = (next: MemorySnapshot) => {
+    const clean: MemorySnapshot = {
+      profile: { ...next.profile, updatedAt: Date.now() },
+      facts: capLru(next.facts, MEMORY_CAPS.facts),
+      corrections: capLru(next.corrections, MEMORY_CAPS.corrections),
+      rules: capLru(next.rules, MEMORY_CAPS.rules),
+      summaries: capLru(next.summaries, MEMORY_CAPS.summaries),
+    };
+    memoryRef.current = clean;
+    setMemory(clean);
+    void saveMemorySnapshot(clean);
+  };
+
+  const handleUpdateSettings = (patch: Partial<UserSettings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      saveSettings(next);
+      return next;
+    });
+    if (patch.userName !== undefined) {
+      commitMemory({
+        ...memoryRef.current,
+        profile: { ...memoryRef.current.profile, name: patch.userName.trim() || undefined },
+      });
+    }
+    if (patch.dialect === "ar-msr") {
+      setDialectHintPending(false);
+    }
+  };
+
+  const handleUpdateMemory = (next: MemorySnapshot) => {
+    commitMemory(next);
+  };
+
+  const handleClearMemory = () => {
+    commitMemory(emptyMemorySnapshot());
+  };
+
+  const openSettings = (tab: SettingsTab = "general") => {
+    closeOnMobile();
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  };
+
   const closeOnMobile = () => {
     if (typeof window !== "undefined" && window.innerWidth <= 820) {
       setSidebarOpen(false);
+    }
+  };
+
+  const stopSpeechIfActive = () => {
+    stopSpeaking();
+    setSpeakingId(null);
+  };
+
+  const handleToggleSpeak = (messageId: string, content: string) => {
+    if (speakingId === messageId) {
+      stopSpeechIfActive();
+      return;
+    }
+    const ok = speakText(content, settings.dialect, {
+      onStart: () => setSpeakingId(messageId),
+      onEnd: () => setSpeakingId((cur) => (cur === messageId ? null : cur)),
+      onError: () => setSpeakingId((cur) => (cur === messageId ? null : cur)),
+    });
+    if (ok) {
+      setSpeakingId(messageId);
     }
   };
 
@@ -209,23 +356,76 @@ export function App() {
     setLoading(false);
   };
 
+  const maybeSummarizeConversation = (
+    targetSessionId: string,
+    targetAppId: string,
+    nextMessages: ChatMessage[]
+  ) => {
+    if (nextMessages.length === 0 || nextMessages.length % 10 !== 0) return;
+    const lockKey = `${targetSessionId}:${nextMessages.length}`;
+    if (summaryInFlightRef.current.has(lockKey)) return;
+    summaryInFlightRef.current.add(lockKey);
+
+    const transcript = nextMessages
+      .slice(-10)
+      .map((m) => `${m.role === "user" ? "المستخدم" : "رفيق"}: ${m.content.slice(0, 300)}`)
+      .join("\n");
+
+    const promptMessage: ChatMessage = {
+      id: createId(),
+      role: "user",
+      content: `لخّص المحادثة التالية في جملتين واذكر 3 مواضيع رئيسية بصيغة JSON: {summary, topics}\n\n${transcript}`,
+    };
+
+    void sendChatRequest(targetAppId, [promptMessage], {
+      errorCopy: copy.gatewayError,
+      registry,
+      systemPromptOverride: "أرجع كائن JSON صالح فقط بالشكل: {\"summary\":\"...\",\"topics\":[\"...\",\"...\",\"...\"]}",
+    })
+      .then((res) => {
+        if (!res.ok) return;
+        const parsed = parseSummaryJson(res.data.reply);
+        if (!parsed) return;
+        const current = memoryRef.current;
+        commitMemory({
+          ...current,
+          summaries: [
+            ...current.summaries,
+            {
+              id: createId(),
+              chatId: targetSessionId,
+              summary: parsed.summary,
+              topics: parsed.topics,
+              ts: Date.now(),
+            },
+          ],
+        });
+      })
+      .finally(() => {
+        summaryInFlightRef.current.delete(lockKey);
+      });
+  };
+
   const dispatchRequest = async (
     targetSessionId: string,
     targetAppId: string,
-    historyToSend: ChatMessage[]
+    meta: PendingRequestMeta
   ) => {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
-    lastAttemptRef.current = historyToSend;
+    lastAttemptRef.current = meta;
 
     setLoading(true);
     setError(null);
 
-    const result = await sendChatRequest(targetAppId, historyToSend, {
+    const result = await sendChatRequest(targetAppId, meta.history, {
       signal: controller.signal,
       errorCopy: copy.gatewayError,
       registry,
+      systemPromptOverride: meta.systemPromptOverride,
+      dialect: meta.dialect,
+      attachments: meta.attachments,
     });
 
     if (abortRef.current !== controller) {
@@ -245,7 +445,7 @@ export function App() {
       };
 
       const nextMessages = trimMessages(
-        [...historyToSend, assistantMessage],
+        [...meta.history, assistantMessage],
         MAX_STORED_MESSAGES
       );
       saveSessionMessages(targetSessionId, nextMessages);
@@ -261,6 +461,17 @@ export function App() {
         saveSessionsIndex(updated);
         return updated;
       });
+
+      if (settings.autoSpeak && !prefersReducedMotion()) {
+        const ok = speakText(assistantMessage.content, meta.dialect, {
+          onStart: () => setSpeakingId(assistantMessage.id),
+          onEnd: () => setSpeakingId((cur) => (cur === assistantMessage.id ? null : cur)),
+          onError: () => setSpeakingId((cur) => (cur === assistantMessage.id ? null : cur)),
+        });
+        if (ok) setSpeakingId(assistantMessage.id);
+      }
+
+      maybeSummarizeConversation(targetSessionId, targetAppId, nextMessages);
       lastAttemptRef.current = null;
       return;
     }
@@ -270,47 +481,181 @@ export function App() {
     }
   };
 
-  const sendMessageText = (rawText: string) => {
-    const content = rawText.trim();
-    if (!content || loading) return;
+  const applyAutoLearning = (rawText: string, prevAssistantText: string): MemorySnapshot => {
+    let next = memoryRef.current;
+    let changed = false;
+
+    const explicitFact = detectExplicitFact(rawText);
+    if (explicitFact) {
+      next = {
+        ...next,
+        facts: [
+          ...next.facts,
+          {
+            id: createId(),
+            text: explicitFact,
+            ts: Date.now(),
+            source: "user",
+            confidence: 1,
+          },
+        ],
+      };
+      changed = true;
+      showToast("تم حفظ المعلومة في ذاكرة رفيق");
+    }
+
+    const correction = detectCorrection(rawText);
+    if (correction) {
+      next = {
+        ...next,
+        corrections: [
+          ...next.corrections,
+          {
+            id: createId(),
+            wrong: prevAssistantText.slice(0, 200),
+            correct: correction,
+            ts: Date.now(),
+          },
+        ],
+      };
+      changed = true;
+      showToast(copy.memoryLearnedToast);
+    }
+
+    const prefRule = detectPreferenceRule(rawText);
+    if (prefRule && !next.rules.some((r) => r.rule === prefRule)) {
+      next = {
+        ...next,
+        rules: [
+          ...next.rules,
+          {
+            id: createId(),
+            rule: prefRule,
+            ts: Date.now(),
+          },
+        ],
+      };
+      changed = true;
+    }
+
+    if (changed) {
+      commitMemory(next);
+    }
+    return next;
+  };
+
+  const sendMessageText = (rawText: string, overrideAttachments?: ChatAttachment[]) => {
+    const activeAttachments = overrideAttachments ?? attachments;
+    const trimmed = rawText.trim();
+    if ((!trimmed && activeAttachments.length === 0) || loading) return;
+
+    if (exceedsTotalAttachmentLimit(activeAttachments)) {
+      setError({ message: copy.attachmentsTooLarge });
+      showToast(copy.attachmentsTooLarge);
+      return;
+    }
+
+    const prevAssistantText =
+      [...messages].reverse().find((m) => m.role === "assistant")?.content ?? "";
+    const updatedMemory = applyAutoLearning(trimmed, prevAssistantText);
+
+    const { dialect: effectiveDialect, autoSwitched } = resolveEffectiveDialect(
+      trimmed,
+      settings.dialect
+    );
+    if (autoSwitched) {
+      setDialectHintPending(true);
+    }
+
+    const composedContent = composeMessageWithAttachments(trimmed, activeAttachments);
+    const storedPreviews = toStoredAttachmentPreviews(activeAttachments);
+    const gatewayAttachments = sanitizeAttachmentsForGateway(activeAttachments);
 
     const userMessage: ChatMessage = {
       id: createId(),
       role: "user",
-      content,
+      content: composedContent,
+      attachments: storedPreviews.length > 0 ? storedPreviews : undefined,
     };
 
     const nextMessages = trimMessages([...messages, userMessage], MAX_STORED_MESSAGES);
     setMessages(nextMessages);
     saveSessionMessages(activeSessionId, nextMessages);
-    setDraft("");
+    if (!overrideAttachments) {
+      setDraft("");
+      setAttachments([]);
+    }
 
     const now = Date.now();
     const shouldRetitle = messages.length === 0;
+    const titleSeed = trimmed || activeAttachments[0]?.name || copy.untitledChat;
     const updatedSessions = sessions.map((s) => {
       if (s.id !== activeSessionId) return s;
       return {
         ...s,
-        title: shouldRetitle ? deriveChatTitle(content, copy.untitledChat) : s.title,
+        title: shouldRetitle ? deriveChatTitle(titleSeed, copy.untitledChat) : s.title,
         updatedAt: now,
       };
     });
     persistSessions(updatedSessions);
 
-    void dispatchRequest(activeSessionId, activeAppId, nextMessages);
+    const systemPromptOverride = composeSystemPrompt({
+      basePrompt: activeAppConfig.systemPrompt,
+      dialect: effectiveDialect,
+      userName: settings.userName,
+      codeMode: settings.codeMode,
+      memoryContext: buildMemoryContext(updatedMemory, trimmed),
+      diagnosticsMode: isDiagnosticsMessage(trimmed),
+    });
+
+    void dispatchRequest(activeSessionId, activeAppId, {
+      history: nextMessages,
+      systemPromptOverride,
+      dialect: effectiveDialect,
+      attachments: gatewayAttachments.length > 0 ? gatewayAttachments : undefined,
+    });
   };
 
   const handleSend = () => sendMessageText(draft);
 
   const handleRetry = () => {
     if (loading) return;
-    const history = lastAttemptRef.current ?? messages;
-    if (history.length === 0) return;
-    void dispatchRequest(activeSessionId, activeAppId, history);
+    if (lastAttemptRef.current) {
+      void dispatchRequest(activeSessionId, activeAppId, lastAttemptRef.current);
+      return;
+    }
+    if (messages.length === 0) return;
+    const systemPromptOverride = composeSystemPrompt({
+      basePrompt: activeAppConfig.systemPrompt,
+      dialect: settings.dialect,
+      userName: settings.userName,
+      codeMode: settings.codeMode,
+      memoryContext: buildMemoryContext(memoryRef.current, messages[messages.length - 1]?.content ?? ""),
+    });
+    void dispatchRequest(activeSessionId, activeAppId, {
+      history: messages,
+      systemPromptOverride,
+      dialect: settings.dialect,
+    });
+  };
+
+  const handleDiagnose = () => {
+    if (!error || loading) return;
+    const lastUserMessage =
+      [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
+    const diagText = buildDiagnosticsMessage({
+      error,
+      lastUserMessage,
+      appId: activeAppId,
+      dialect: settings.dialect,
+    });
+    setError(null);
+    sendMessageText(diagText, []);
   };
 
   const handleRegenerate = () => {
     if (loading || messages.length === 0) return;
+    stopSpeechIfActive();
     let trimIndex = messages.length;
     while (trimIndex > 0 && messages[trimIndex - 1].role === "assistant") {
       trimIndex -= 1;
@@ -320,7 +665,24 @@ export function App() {
 
     setMessages(historyWithoutLastAssistant);
     saveSessionMessages(activeSessionId, historyWithoutLastAssistant);
-    void dispatchRequest(activeSessionId, activeAppId, historyWithoutLastAssistant);
+
+    const lastUserText =
+      [...historyWithoutLastAssistant].reverse().find((m) => m.role === "user")?.content ?? "";
+    const { dialect: effectiveDialect } = resolveEffectiveDialect(lastUserText, settings.dialect);
+    const systemPromptOverride = composeSystemPrompt({
+      basePrompt: activeAppConfig.systemPrompt,
+      dialect: effectiveDialect,
+      userName: settings.userName,
+      codeMode: settings.codeMode,
+      memoryContext: buildMemoryContext(memoryRef.current, lastUserText),
+      diagnosticsMode: isDiagnosticsMessage(lastUserText),
+    });
+
+    void dispatchRequest(activeSessionId, activeAppId, {
+      history: historyWithoutLastAssistant,
+      systemPromptOverride,
+      dialect: effectiveDialect,
+    });
   };
 
   const handleEditMessage = (messageId: string) => {
@@ -328,6 +690,7 @@ export function App() {
     if (targetIndex === -1) return;
 
     cancelInFlight();
+    stopSpeechIfActive();
     setError(null);
 
     const targetMessage = messages[targetIndex];
@@ -342,10 +705,20 @@ export function App() {
     setFocusSignal((n) => n + 1);
   };
 
+  const handleAddAttachments = (items: ChatAttachment[]) => {
+    setAttachments((prev) => [...prev, ...items]);
+  };
+
+  const handleRemoveAttachment = (id: string) => {
+    setAttachments((prev) => prev.filter((item) => item.id !== id));
+  };
+
   const handleNewChat = () => {
     cancelInFlight();
+    stopSpeechIfActive();
     setError(null);
     setDraft("");
+    setAttachments([]);
     const newSession = createSessionMeta(activeAppId, copy.untitledChat, Date.now(), undefined, registry);
     persistSessions([newSession, ...sessions]);
     setActiveSessionId(newSession.id);
@@ -359,8 +732,10 @@ export function App() {
       return;
     }
     cancelInFlight();
+    stopSpeechIfActive();
     setError(null);
     setDraft("");
+    setAttachments([]);
     setActiveSessionId(sessionId);
     setMessages(loadSessionMessages(sessionId));
     closeOnMobile();
@@ -381,6 +756,7 @@ export function App() {
       setActiveSessionId(fresh.id);
       setMessages([]);
       cancelInFlight();
+      stopSpeechIfActive();
       setError(null);
       return;
     }
@@ -388,6 +764,7 @@ export function App() {
     persistSessions(remaining);
     if (sessionId === activeSessionId) {
       cancelInFlight();
+      stopSpeechIfActive();
       setError(null);
       setActiveSessionId(remaining[0].id);
       setMessages(loadSessionMessages(remaining[0].id));
@@ -396,8 +773,10 @@ export function App() {
 
   const handleClearCurrent = () => {
     cancelInFlight();
+    stopSpeechIfActive();
     setError(null);
     setDraft("");
+    setAttachments([]);
     setMessages([]);
     deleteSessionMessages(activeSessionId);
   };
@@ -425,10 +804,7 @@ export function App() {
           onRenameSession={handleRenameSession}
           onDeleteSession={handleDeleteSession}
           onClearCurrent={handleClearCurrent}
-          onOpenAbout={() => {
-            closeOnMobile();
-            setAboutOpen(true);
-          }}
+          onOpenAbout={() => openSettings("general")}
         />
       )}
 
@@ -441,6 +817,7 @@ export function App() {
           hideSidebarToggle={isEmbed}
           onToggleSidebar={() => setSidebarOpen((v) => !v)}
           onToggleMode={handleToggleMode}
+          onOpenSettings={() => openSettings("general")}
         />
 
         {!isOnline && (
@@ -455,11 +832,35 @@ export function App() {
           </div>
         )}
 
+        {dialectHintPending && settings.dialect !== "ar-msr" && (
+          <div className="dialect-suggest-banner" role="status">
+            <span>{copy.dialectDetectedHint}</span>
+            <div className="dialect-suggest-actions">
+              <button
+                type="button"
+                className="dialect-suggest-btn"
+                onClick={() => handleUpdateSettings({ dialect: "ar-msr" })}
+              >
+                {copy.savePreference}
+              </button>
+              <button
+                type="button"
+                className="dialect-suggest-dismiss"
+                onClick={() => setDialectHintPending(false)}
+                aria-label={copy.dismiss}
+              >
+                ×
+              </button>
+            </div>
+          </div>
+        )}
+
         {error && (
           <ErrorBanner
             error={error}
             copy={copy}
             onRetry={handleRetry}
+            onDiagnose={handleDiagnose}
             onDismiss={() => setError(null)}
             retrying={loading}
           />
@@ -473,26 +874,45 @@ export function App() {
           messages={messages}
           loading={loading}
           copy={copy}
+          speakingId={speakingId}
+          onToggleSpeak={handleToggleSpeak}
           onRegenerate={handleRegenerate}
           onEditMessage={handleEditMessage}
-          onQuickPrompt={sendMessageText}
+          onQuickPrompt={(prompt) => sendMessageText(prompt)}
         />
 
         <Composer
           value={draft}
           loading={loading}
-          lang={urlParams.lang}
+          dialect={settings.dialect}
           copy={copy}
+          attachments={attachments}
           onChange={setDraft}
+          onAddAttachments={handleAddAttachments}
+          onRemoveAttachment={handleRemoveAttachment}
           onSubmit={handleSend}
           focusSignal={focusSignal}
         />
       </div>
 
-      <AboutModal
-        open={aboutOpen}
+      {toast && (
+        <div className="toast-notice" role="status" aria-live="polite">
+          {toast}
+        </div>
+      )}
+
+      <SettingsModal
+        open={settingsOpen}
+        initialTab={settingsTab}
+        settings={settings}
+        mode={mode}
+        memory={memory}
         copy={copy}
-        onClose={() => setAboutOpen(false)}
+        onClose={() => setSettingsOpen(false)}
+        onUpdateSettings={handleUpdateSettings}
+        onToggleMode={handleToggleMode}
+        onUpdateMemory={handleUpdateMemory}
+        onClearMemory={handleClearMemory}
       />
     </div>
   );

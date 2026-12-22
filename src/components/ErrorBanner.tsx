@@ -5,6 +5,7 @@ interface ErrorBannerProps {
   error: ChatErrorState;
   copy: UiCopy;
   onRetry: () => void;
+  onDiagnose: () => void;
   onDismiss: () => void;
   retrying: boolean;
 }
@@ -13,6 +14,7 @@ export function ErrorBanner({
   error,
   copy,
   onRetry,
+  onDiagnose,
   onDismiss,
   retrying,
 }: ErrorBannerProps) {
@@ -43,6 +45,14 @@ export function ErrorBanner({
           </div>
 
           <div className="error-banner-actions">
+            <button
+              type="button"
+              className="error-diagnose-btn"
+              onClick={onDiagnose}
+              disabled={retrying}
+            >
+              <span aria-hidden="true">🩺</span> {copy.diagnoseProblem}
+            </button>
             <button
               type="button"
               className="error-retry-btn"

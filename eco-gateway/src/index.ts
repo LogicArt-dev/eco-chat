@@ -10,6 +10,23 @@ export type ProviderName =
 export type ChatRole = "user" | "assistant" | "system";
 export type KeyStatus = "active" | "cooldown" | "invalid";
 
+export type AttachmentType = "image" | "audio" | "pdf" | "video_frame";
+
+export interface ChatAttachment {
+  type: AttachmentType;
+  mime: string;
+  data: string;
+  filename?: string;
+  sizeBytes?: number;
+}
+
+export type ChatDialect = "ar-msr" | "ar-fusha" | "en";
+
+export interface ChatModes {
+  dialect?: ChatDialect;
+  role?: string;
+}
+
 export interface ChatMessage {
   role: ChatRole;
   content: string;
@@ -19,6 +36,8 @@ export interface ChatRequestBody {
   appId: string;
   messages: ChatMessage[];
   systemPrompt?: string;
+  attachments?: ChatAttachment[];
+  modes?: ChatModes;
 }
 
 export interface SqlStorageCursorLike<T = Record<string, unknown>> {
@@ -150,10 +169,19 @@ interface OpenRouterModelEntry {
   };
 }
 
+type GeminiPart =
+  | { text: string }
+  | {
+      inline_data: {
+        mime_type: string;
+        data: string;
+      };
+    };
+
 interface GeminiPayload {
   contents: Array<{
     role: "user" | "model";
-    parts: Array<{ text: string }>;
+    parts: GeminiPart[];
   }>;
   systemInstruction?: {
     parts: Array<{ text: string }>;
@@ -230,7 +258,8 @@ const PROVIDER_ORDER: readonly ProviderName[] = [
 ];
 
 const TEST_PROMPT = "قل: تم الاتصال بنجاح";
-const MAX_BODY_BYTES = 50 * 1024;
+const MAX_BODY_BYTES = 15 * 1024 * 1024;
+const MAX_ATTACHMENTS_BYTES = 12 * 1024 * 1024;
 const MAX_IP_REQUESTS_PER_MIN = 100;
 const MAX_APP_REQUESTS_PER_MIN = 120;
 const RATE_LIMIT_WINDOW_MS = 60 * 1000;
@@ -239,6 +268,7 @@ const EXHAUSTED_COOLDOWN_MS = 20 * 1000;
 const OPENROUTER_MODEL_COOLDOWN_MS = 30 * 1000;
 const INVALID_COOLDOWN_MS = 60 * 60 * 1000;
 const UPSTREAM_TIMEOUT_MS = 25000;
+const MULTIMODAL_TIMEOUT_MS = 45000;
 const ERROR_MESSAGE_MAX_LEN = 120;
 const GEMINI_MAX_OUTPUT_TOKENS = 800;
 const GEMINI_TEMPERATURE = 0.7;
@@ -383,7 +413,9 @@ function redactSecrets(input: unknown, extraSecrets?: readonly string[]): string
     .replace(/gsk_[A-Za-z0-9_-]+/g, "[REDACTED]")
     .replace(/sk-or-[A-Za-z0-9_-]+/g, "[REDACTED]")
     .replace(/csk-[A-Za-z0-9_-]+/g, "[REDACTED]")
-    .replace(/Bearer\s+[^\s"',;)]+/gi, "Bearer [REDACTED]");
+    .replace(/Bearer\s+[^\s"',;)]+/gi, "Bearer [REDACTED]")
+    .replace(/data:[^;\s]+;base64,[A-Za-z0-9+/=_-]+/gi, "data:[REDACTED];base64,[REDACTED]")
+    .replace(/[A-Za-z0-9+/=]{100,}/g, "[BASE64_REDACTED]");
 }
 
 function truncateAndRedact(
@@ -455,21 +487,32 @@ function checkRateLimit(
   return true;
 }
 
+function formatLimitLabel(maxBytes: number): string {
+  if (maxBytes >= 1024 * 1024 && maxBytes % (1024 * 1024) === 0) {
+    return `${maxBytes / (1024 * 1024)}MB`;
+  }
+  if (maxBytes >= 1024 && maxBytes % 1024 === 0) {
+    return `${maxBytes / 1024}KB`;
+  }
+  return `${maxBytes}B`;
+}
+
 async function readTextWithByteLimit(
   request: Request,
   maxBytes: number,
 ): Promise<{ ok: true; text: string } | { ok: false; status: number; error: string }> {
+  const limitError = `Request body exceeds ${formatLimitLabel(maxBytes)} limit`;
   const contentLength = request.headers.get("content-length");
   if (contentLength !== null) {
     const parsedLen = Number(contentLength);
     if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
-      return { ok: false, status: 413, error: "Request body exceeds 50KB limit" };
+      return { ok: false, status: 413, error: limitError };
     }
   }
   if (!request.body) {
     const text = await request.text();
     if (new TextEncoder().encode(text).byteLength > maxBytes) {
-      return { ok: false, status: 413, error: "Request body exceeds 50KB limit" };
+      return { ok: false, status: 413, error: limitError };
     }
     return { ok: true, text };
   }
@@ -484,7 +527,7 @@ async function readTextWithByteLimit(
         totalBytes += value.byteLength;
         if (totalBytes > maxBytes) {
           await reader.cancel().catch(() => undefined);
-          return { ok: false, status: 413, error: "Request body exceeds 50KB limit" };
+          return { ok: false, status: 413, error: limitError };
         }
         chunks.push(value);
       }
@@ -501,35 +544,40 @@ async function readTextWithByteLimit(
   return { ok: true, text: new TextDecoder().decode(combined) };
 }
 
+function stripDataUrlPrefix(rawData: string): string {
+  return rawData.trim().replace(/^data:[^;]+;base64,/i, "").trim();
+}
+
 function validateChatRequest(
   payload: unknown,
-): { ok: true; data: ChatRequestBody } | { ok: false; error: string } {
+): { ok: true; data: ChatRequestBody } | { ok: false; status: number; error: string } {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-    return { ok: false, error: "Request body must be a JSON object" };
+    return { ok: false, status: 400, error: "Request body must be a JSON object" };
   }
   const record = payload as Record<string, unknown>;
   if (typeof record.appId !== "string" || record.appId.trim().length === 0) {
-    return { ok: false, error: "appId must be a non-empty string" };
+    return { ok: false, status: 400, error: "appId must be a non-empty string" };
   }
   if (!Array.isArray(record.messages) || record.messages.length === 0) {
-    return { ok: false, error: "messages must be a non-empty array" };
+    return { ok: false, status: 400, error: "messages must be a non-empty array" };
   }
   const messages: ChatMessage[] = [];
   let hasNonSystem = false;
   for (let i = 0; i < record.messages.length; i++) {
     const item = record.messages[i];
     if (!item || typeof item !== "object" || Array.isArray(item)) {
-      return { ok: false, error: `messages[${i}] must be an object` };
+      return { ok: false, status: 400, error: `messages[${i}] must be an object` };
     }
     const msg = item as Record<string, unknown>;
     if (msg.role !== "user" && msg.role !== "assistant" && msg.role !== "system") {
       return {
         ok: false,
+        status: 400,
         error: `messages[${i}].role must be "user", "assistant", or "system"`,
       };
     }
     if (typeof msg.content !== "string") {
-      return { ok: false, error: `messages[${i}].content must be a string` };
+      return { ok: false, status: 400, error: `messages[${i}].content must be a string` };
     }
     if (msg.role !== "system") hasNonSystem = true;
     messages.push({ role: msg.role, content: msg.content });
@@ -537,22 +585,156 @@ function validateChatRequest(
   if (!hasNonSystem) {
     return {
       ok: false,
+      status: 400,
       error: "messages must contain at least one user or assistant message",
     };
   }
   let systemPrompt: string | undefined;
   if (record.systemPrompt !== undefined) {
     if (typeof record.systemPrompt !== "string") {
-      return { ok: false, error: "systemPrompt must be a string when provided" };
+      return {
+        ok: false,
+        status: 400,
+        error: "systemPrompt must be a string when provided",
+      };
     }
     if (record.systemPrompt.trim().length > 0) {
       systemPrompt = record.systemPrompt;
     }
   }
+
+  let attachments: ChatAttachment[] | undefined;
+  if (record.attachments !== undefined) {
+    if (!Array.isArray(record.attachments)) {
+      return { ok: false, status: 400, error: "attachments must be an array" };
+    }
+    if (record.attachments.length > 0) {
+      attachments = [];
+      let totalBase64Bytes = 0;
+      for (let i = 0; i < record.attachments.length; i++) {
+        const item = record.attachments[i];
+        if (!item || typeof item !== "object" || Array.isArray(item)) {
+          return { ok: false, status: 400, error: `attachments[${i}] must be an object` };
+        }
+        const att = item as Record<string, unknown>;
+        if (
+          att.type !== "image" &&
+          att.type !== "audio" &&
+          att.type !== "pdf" &&
+          att.type !== "video_frame"
+        ) {
+          return {
+            ok: false,
+            status: 400,
+            error: `attachments[${i}].type must be "image", "audio", "pdf", or "video_frame"`,
+          };
+        }
+        if (typeof att.mime !== "string" || att.mime.trim().length === 0) {
+          return {
+            ok: false,
+            status: 400,
+            error: `attachments[${i}].mime must be a non-empty string`,
+          };
+        }
+        if (typeof att.data !== "string") {
+          return {
+            ok: false,
+            status: 400,
+            error: `attachments[${i}].data must be a base64 string`,
+          };
+        }
+        const cleanedData = stripDataUrlPrefix(att.data);
+        if (cleanedData.length === 0) {
+          return {
+            ok: false,
+            status: 400,
+            error: `attachments[${i}].data must be non-empty base64`,
+          };
+        }
+        totalBase64Bytes += cleanedData.length;
+        if (totalBase64Bytes > MAX_ATTACHMENTS_BYTES) {
+          return {
+            ok: false,
+            status: 413,
+            error: "Total attachments payload exceeds 12MB limit",
+          };
+        }
+        const normalized: ChatAttachment = {
+          type: att.type,
+          mime: att.type === "video_frame" ? "image/jpeg" : att.mime.trim(),
+          data: cleanedData,
+        };
+        if (typeof att.filename === "string" && att.filename.trim().length > 0) {
+          normalized.filename = att.filename.trim();
+        }
+        if (typeof att.sizeBytes === "number" && Number.isFinite(att.sizeBytes) && att.sizeBytes >= 0) {
+          normalized.sizeBytes = att.sizeBytes;
+        }
+        attachments.push(normalized);
+      }
+    }
+  }
+
+  let modes: ChatModes | undefined;
+  if (record.modes !== undefined) {
+    if (!record.modes || typeof record.modes !== "object" || Array.isArray(record.modes)) {
+      return { ok: false, status: 400, error: "modes must be an object" };
+    }
+    const modeRecord = record.modes as Record<string, unknown>;
+    modes = {};
+    if (modeRecord.dialect !== undefined) {
+      if (
+        modeRecord.dialect !== "ar-msr" &&
+        modeRecord.dialect !== "ar-fusha" &&
+        modeRecord.dialect !== "en"
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          error: 'modes.dialect must be "ar-msr", "ar-fusha", or "en"',
+        };
+      }
+      modes.dialect = modeRecord.dialect;
+    }
+    if (modeRecord.role !== undefined) {
+      if (typeof modeRecord.role !== "string") {
+        return { ok: false, status: 400, error: "modes.role must be a string" };
+      }
+      const trimmedRole = modeRecord.role.trim();
+      if (trimmedRole.length > 0) {
+        modes.role = trimmedRole.slice(0, 200);
+      }
+    }
+    if (modes.dialect === undefined && modes.role === undefined) {
+      modes = undefined;
+    }
+  }
+
   return {
     ok: true,
-    data: { appId: record.appId.trim(), messages, systemPrompt },
+    data: { appId: record.appId.trim(), messages, systemPrompt, attachments, modes },
   };
+}
+
+function appendModesDirective(
+  systemPrompt: string | undefined,
+  modes: ChatModes | undefined,
+): string | undefined {
+  if (!modes) return systemPrompt;
+  const directives: string[] = [];
+  if (modes.dialect === "ar-msr") {
+    directives.push("[Mode] dialect=ar-msr. تحدث باللهجة المصرية بأسلوب ودود وطبيعي.");
+  } else if (modes.dialect === "ar-fusha") {
+    directives.push("[Mode] dialect=ar-fusha. تحدث باللغة العربية الفصحى بأسلوب واضح ومهذب.");
+  } else if (modes.dialect === "en") {
+    directives.push("[Mode] dialect=en. Respond in clear, natural English.");
+  }
+  if (modes.role) {
+    directives.push(`[Role] ${modes.role}`);
+  }
+  if (directives.length === 0) return systemPrompt;
+  const suffix = `\n${directives.join("\n")}`;
+  return systemPrompt ? `${systemPrompt}${suffix}` : directives.join("\n");
 }
 
 function applySystemPrompt(
@@ -751,18 +933,43 @@ function pickOpenRouterModels(payload: unknown): string[] {
   return orderByPreference(pool, OPENROUTER_FALLBACK_MODELS);
 }
 
-function buildGeminiPayload(messages: readonly ChatMessage[], model?: string): GeminiPayload {
+function buildGeminiPayload(
+  messages: readonly ChatMessage[],
+  model?: string,
+  attachments?: readonly ChatAttachment[],
+): GeminiPayload {
   const systemParts: string[] = [];
   const contents: GeminiPayload["contents"] = [];
+  let lastUserContentIndex = -1;
   for (const message of messages) {
     if (message.role === "system") {
       if (message.content.length > 0) systemParts.push(message.content);
       continue;
     }
+    const role = message.role === "assistant" ? "model" : "user";
     contents.push({
-      role: message.role === "assistant" ? "model" : "user",
+      role,
       parts: [{ text: message.content }],
     });
+    if (role === "user") {
+      lastUserContentIndex = contents.length - 1;
+    }
+  }
+  if (attachments && attachments.length > 0) {
+    const inlineParts: GeminiPart[] = attachments.map((att) => ({
+      inline_data: {
+        mime_type: att.type === "video_frame" ? "image/jpeg" : att.mime,
+        data: att.data,
+      },
+    }));
+    if (lastUserContentIndex >= 0) {
+      contents[lastUserContentIndex].parts.push(...inlineParts);
+    } else {
+      contents.push({
+        role: "user",
+        parts: [{ text: "" }, ...inlineParts],
+      });
+    }
   }
   const generationConfig: GeminiPayload["generationConfig"] = {
     temperature: GEMINI_TEMPERATURE,
@@ -1099,16 +1306,20 @@ async function invokeProviderChat(
   model: string,
   messages: readonly ChatMessage[],
   allSecrets: readonly string[],
+  attachments?: readonly ChatAttachment[],
 ): Promise<ChatSuccess | UpstreamCallError> {
+  const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
   let url: string;
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   let body: unknown;
   let extractor: (payload: unknown) => string | null;
+  const timeoutMs =
+    provider === "gemini" && hasAttachments ? MULTIMODAL_TIMEOUT_MS : UPSTREAM_TIMEOUT_MS;
 
   switch (provider) {
     case "gemini":
       url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
-      body = buildGeminiPayload(messages, model);
+      body = buildGeminiPayload(messages, model, attachments);
       extractor = extractGeminiReply;
       break;
     case "groq":
@@ -1157,7 +1368,7 @@ async function invokeProviderChat(
       method: "POST",
       headers,
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (err) {
     const described = describeThrownError(err, allSecrets);
@@ -1190,6 +1401,7 @@ async function invokeProviderChat(
 async function runWithRotation(
   messages: readonly ChatMessage[],
   env: Env,
+  attachments?: readonly ChatAttachment[],
 ): Promise<
   | { ok: true; result: GatewaySuccessResponse }
   | { ok: false; error: string; details: ProviderErrorDetail[] }
@@ -1203,11 +1415,21 @@ async function runWithRotation(
     };
   }
 
+  const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
   const details: ProviderErrorDetail[] = [];
 
   for (const provider of PROVIDER_ORDER) {
     const keys = getProviderKeys(env, provider);
     if (keys.length === 0) continue;
+
+    if (hasAttachments && provider !== "gemini") {
+      details.push({
+        provider,
+        httpStatus: 415,
+        message: "Skipped (text-only provider; multimodal attachments require Gemini)",
+      });
+      continue;
+    }
 
     for (const key of keys) {
       const slotId = `${provider}:${fingerprintKey(key)}`;
@@ -1319,6 +1541,7 @@ async function runWithRotation(
             model,
             messages,
             allSecrets,
+            attachments,
           );
           if (!completion.ok && completion.status === 404 && !refreshedOnce) {
             refreshedOnce = true;
@@ -1443,7 +1666,9 @@ async function runWithRotation(
 
   return {
     ok: false,
-    error: "All AI providers are currently unavailable or rate-limited",
+    error: hasAttachments
+      ? "Gemini is unavailable to process multimodal attachments"
+      : "All AI providers are currently unavailable or rate-limited",
     details,
   };
 }
@@ -1468,6 +1693,27 @@ function safeJsonParse(raw: string, fallback: unknown): unknown {
   } catch {
     return fallback;
   }
+}
+
+function normalizeIntentPayload(raw: unknown): unknown {
+  let current: unknown = raw ?? {};
+  for (let i = 0; i < 3; i++) {
+    if (typeof current !== "string") break;
+    const trimmed = current.trim();
+    if (trimmed.length === 0) return {};
+    try {
+      current = JSON.parse(trimmed) as unknown;
+    } catch {
+      return { text: current };
+    }
+  }
+  if (current === null || current === undefined) return {};
+  if (typeof current === "object") return current;
+  return { value: current };
+}
+
+function parseIntentPayload(raw: string): unknown {
+  return normalizeIntentPayload(raw);
 }
 
 function validateBusAnnounce(
@@ -1543,7 +1789,7 @@ function validateBusIntent(
       from,
       to,
       type,
-      payload: record.payload === undefined ? {} : record.payload,
+      payload: normalizeIntentPayload(record.payload),
       requiresConfirm: Boolean(record.requiresConfirm),
       priority,
       ts,
@@ -1677,7 +1923,7 @@ export class BusHub implements DurableObject {
           intent.to,
           intent.from,
           intent.type,
-          JSON.stringify(intent.payload),
+          JSON.stringify(intent.payload ?? {}),
           intent.requiresConfirm ? 1 : 0,
           intent.priority,
           intent.ts,
@@ -1741,7 +1987,7 @@ export class BusHub implements DurableObject {
             from: row.from_app,
             to: row.to_app,
             type: row.type,
-            payload: safeJsonParse(row.payload, {}),
+            payload: parseIntentPayload(row.payload),
             requiresConfirm: Boolean(row.requires_confirm),
             priority: row.priority,
             ts: Number(row.ts),
@@ -1787,7 +2033,7 @@ export class BusHub implements DurableObject {
               from: row.from_app,
               to: row.to_app,
               type: row.type,
-              payload: safeJsonParse(row.payload, {}),
+              payload: parseIntentPayload(row.payload),
               requiresConfirm: Boolean(row.requires_confirm),
               priority: row.priority,
               ts: Number(row.ts),
@@ -1995,7 +2241,7 @@ export default {
       }
       const validation = validateChatRequest(parsed);
       if (!validation.ok) {
-        return jsonResponse({ error: validation.error }, 400);
+        return jsonResponse({ error: validation.error }, validation.status);
       }
       if (
         !checkRateLimit(
@@ -2007,11 +2253,15 @@ export default {
       ) {
         return jsonResponse({ error: "Rate limit exceeded for appId" }, 429);
       }
+      const effectiveSystemPrompt = appendModesDirective(
+        validation.data.systemPrompt,
+        validation.data.modes,
+      );
       const messages = applySystemPrompt(
         validation.data.messages,
-        validation.data.systemPrompt,
+        effectiveSystemPrompt,
       );
-      const result = await runWithRotation(messages, env);
+      const result = await runWithRotation(messages, env, validation.data.attachments);
       if (!result.ok) {
         return jsonResponse({ error: result.error, details: result.details }, 503);
       }

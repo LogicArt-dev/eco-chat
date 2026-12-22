@@ -1,11 +1,34 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import type { Lang, UiCopy } from "../i18n";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type DragEvent,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
+import type { UiCopy } from "../i18n";
+import {
+  blobToAudioAttachment,
+  calcTotalAttachmentBytes,
+  exceedsTotalAttachmentLimit,
+  formatBytes,
+  processUploadedFile,
+  type ChatAttachment,
+} from "../utils/attachments";
+import { dialectToSpeechLang, type Dialect } from "../utils/settings";
+
+interface SpeechRecognitionResultItem {
+  isFinal: boolean;
+  0: { transcript: string };
+}
 
 interface SpeechRecognitionInstance {
   lang: string;
   interimResults: boolean;
   continuous: boolean;
-  onresult: ((event: { results: ArrayLike<{ 0: { transcript: string } }> }) => void) | null;
+  onresult: ((event: { resultIndex?: number; results: ArrayLike<SpeechRecognitionResultItem> }) => void) | null;
   onerror: (() => void) | null;
   onend: (() => void) | null;
   start: () => void;
@@ -23,40 +46,88 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 
+function supportsMediaRecorder(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof MediaRecorder !== "undefined" &&
+    typeof navigator !== "undefined" &&
+    Boolean(navigator.mediaDevices?.getUserMedia)
+  );
+}
+
 interface ComposerProps {
   value: string;
   loading: boolean;
-  lang: Lang;
+  dialect: Dialect;
   copy: UiCopy;
+  attachments: ChatAttachment[];
   onChange: (value: string) => void;
+  onAddAttachments: (items: ChatAttachment[]) => void;
+  onRemoveAttachment: (id: string) => void;
   onSubmit: () => void;
   focusSignal?: number;
 }
 
 const MAX_TEXTAREA_HEIGHT = 160;
+const MAX_VOICE_MS = 30000;
+
+function attachmentIcon(type: ChatAttachment["type"]): string {
+  switch (type) {
+    case "audio":
+      return "🎙️";
+    case "pdf":
+      return "📕";
+    case "video_frame":
+      return "🎬";
+    case "doc":
+      return "📄";
+    default:
+      return "🖼️";
+  }
+}
 
 export function Composer({
   value,
   loading,
-  lang,
+  dialect,
   copy,
+  attachments,
   onChange,
+  onAddAttachments,
+  onRemoveAttachment,
   onSubmit,
   focusSignal = 0,
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const voiceTimerRef = useRef<number | null>(null);
+  const baseValueRef = useRef<string>("");
+
   const [listening, setListening] = useState(false);
+  const [interimText, setInterimText] = useState("");
+  const [dragging, setDragging] = useState(false);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const [processingFiles, setProcessingFiles] = useState(false);
 
   const speechCtor = useMemo(() => getSpeechRecognitionCtor(), []);
-  const canSend = !loading && value.trim().length > 0;
+  const canRecordFallback = useMemo(() => supportsMediaRecorder(), []);
+  const hasVoiceSupport = Boolean(speechCtor) || canRecordFallback;
+
+  const totalBytes = useMemo(() => calcTotalAttachmentBytes(attachments), [attachments]);
+  const tooLarge = useMemo(() => exceedsTotalAttachmentLimit(attachments), [attachments]);
+  const displayedValue = listening && interimText
+    ? `${baseValueRef.current}${baseValueRef.current ? " " : ""}${interimText}`
+    : value;
+  const canSend = !loading && !processingFiles && !tooLarge && (value.trim().length > 0 || attachments.length > 0);
 
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, MAX_TEXTAREA_HEIGHT)}px`;
-  }, [value]);
+  }, [displayedValue]);
 
   useEffect(() => {
     if (focusSignal > 0) {
@@ -64,52 +135,192 @@ export function Composer({
     }
   }, [focusSignal]);
 
+  const stopVoice = () => {
+    if (voiceTimerRef.current !== null) {
+      window.clearTimeout(voiceTimerRef.current);
+      voiceTimerRef.current = null;
+    }
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // Ignore stop race
+      }
+      recognitionRef.current = null;
+    }
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {
+        // Ignore
+      }
+    }
+    setListening(false);
+    setInterimText("");
+  };
+
   useEffect(() => {
     return () => {
-      recognitionRef.current?.stop();
+      stopVoice();
     };
   }, []);
 
-  const handleToggleVoice = () => {
-    if (!speechCtor) return;
-    if (listening && recognitionRef.current) {
-      recognitionRef.current.stop();
-      setListening(false);
+  const handleToggleVoice = async () => {
+    if (listening) {
+      stopVoice();
       return;
     }
 
-    try {
-      const recognition = new speechCtor();
-      recognition.lang = lang === "en" ? "en-US" : "ar-SA";
-      recognition.interimResults = false;
-      recognition.continuous = false;
+    setAttachError(null);
+    baseValueRef.current = value.trimEnd();
+    setInterimText("");
 
-      recognition.onresult = (event) => {
-        const last = event.results[event.results.length - 1];
-        const transcript = last?.[0]?.transcript?.trim();
-        if (transcript) {
-          onChange(value ? `${value.trimEnd()} ${transcript}` : transcript);
-        }
-      };
-      recognition.onerror = () => {
-        setListening(false);
-      };
-      recognition.onend = () => {
-        setListening(false);
-        recognitionRef.current = null;
-      };
+    // Primary: SpeechRecognition / webkitSpeechRecognition
+    if (speechCtor) {
+      try {
+        const recognition = new speechCtor();
+        recognition.lang = dialectToSpeechLang(dialect);
+        recognition.interimResults = true;
+        recognition.continuous = false;
 
-      recognitionRef.current = recognition;
-      setListening(true);
-      recognition.start();
-    } catch {
-      setListening(false);
+        let finalTranscript = "";
+        recognition.onresult = (event) => {
+          let interim = "";
+          const startIdx = typeof event.resultIndex === "number" ? event.resultIndex : 0;
+          for (let i = startIdx; i < event.results.length; i++) {
+            const res = event.results[i];
+            const text = res?.[0]?.transcript ?? "";
+            if (res?.isFinal) {
+              finalTranscript += text;
+            } else {
+              interim += text;
+            }
+          }
+          setInterimText(interim.trim());
+          if (finalTranscript.trim()) {
+            const base = baseValueRef.current;
+            const merged = base ? `${base} ${finalTranscript.trim()}` : finalTranscript.trim();
+            baseValueRef.current = merged;
+            onChange(merged);
+            finalTranscript = "";
+            setInterimText("");
+          }
+        };
+        recognition.onerror = () => {
+          stopVoice();
+        };
+        recognition.onend = () => {
+          if (voiceTimerRef.current !== null) {
+            window.clearTimeout(voiceTimerRef.current);
+            voiceTimerRef.current = null;
+          }
+          recognitionRef.current = null;
+          setListening(false);
+          setInterimText("");
+        };
+
+        recognitionRef.current = recognition;
+        setListening(true);
+        recognition.start();
+        voiceTimerRef.current = window.setTimeout(stopVoice, MAX_VOICE_MS);
+        return;
+      } catch {
+        stopVoice();
+      }
     }
+
+    // Fallback: MediaRecorder audio/webm -> base64 attachment
+    if (canRecordFallback) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const mimeType = MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "";
+        const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+        const chunks: Blob[] = [];
+
+        recorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+        };
+        recorder.onstop = async () => {
+          stream.getTracks().forEach((t) => t.stop());
+          mediaRecorderRef.current = null;
+          setListening(false);
+          if (chunks.length > 0) {
+            try {
+              const blob = new Blob(chunks, { type: mimeType || "audio/webm" });
+              const att = await blobToAudioAttachment(blob, `voice-${Date.now()}.webm`);
+              onAddAttachments([att]);
+            } catch (err) {
+              setAttachError(err instanceof Error ? err.message : "تعذّر حفظ التسجيل الصوتي.");
+            }
+          }
+        };
+
+        mediaRecorderRef.current = recorder;
+        setListening(true);
+        recorder.start();
+        voiceTimerRef.current = window.setTimeout(stopVoice, MAX_VOICE_MS);
+      } catch {
+        setListening(false);
+        setAttachError("تعذّر الوصول إلى الميكروفون.");
+      }
+    }
+  };
+
+  const handleFiles = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    setAttachError(null);
+    setProcessingFiles(true);
+    try {
+      const collected: ChatAttachment[] = [];
+      for (let i = 0; i < fileList.length; i++) {
+        const file = fileList[i];
+        try {
+          const items = await processUploadedFile(file);
+          collected.push(...items);
+        } catch (err) {
+          setAttachError(err instanceof Error ? err.message : "تعذّر معالجة الملف.");
+        }
+      }
+      if (collected.length > 0) {
+        onAddAttachments(collected);
+      }
+    } finally {
+      setProcessingFiles(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  };
+
+  const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    void handleFiles(event.target.files);
+  };
+
+  const handleDragOver = (event: DragEvent<HTMLElement>) => {
+    event.preventDefault();
+    if (!dragging) setDragging(true);
+  };
+
+  const handleDragLeave = (event: DragEvent<HTMLElement>) => {
+    event.preventDefault();
+    if (event.currentTarget === event.target) {
+      setDragging(false);
+    }
+  };
+
+  const handleDrop = (event: DragEvent<HTMLElement>) => {
+    event.preventDefault();
+    setDragging(false);
+    void handleFiles(event.dataTransfer.files);
   };
 
   const handleFormSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (listening) stopVoice();
+    if (tooLarge) {
+      setAttachError(copy.attachmentsTooLarge);
+      return;
+    }
     if (canSend) {
+      setAttachError(null);
       onSubmit();
     }
   };
@@ -117,21 +328,120 @@ export function Composer({
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
+      if (listening) stopVoice();
+      if (tooLarge) {
+        setAttachError(copy.attachmentsTooLarge);
+        return;
+      }
       if (canSend) {
+        setAttachError(null);
         onSubmit();
       }
     }
   };
 
   return (
-    <footer className="composer-shell">
+    <footer
+      className={`composer-shell ${dragging ? "composer-dragging" : ""}`}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
+      {dragging && (
+        <div className="composer-drop-overlay" role="status">
+          {copy.dropFilesHint}
+        </div>
+      )}
+
+      {(attachError || tooLarge) && (
+        <div className="composer-error" role="alert">
+          <span>{tooLarge ? copy.attachmentsTooLarge : attachError}</span>
+          {attachError && !tooLarge && (
+            <button
+              type="button"
+              className="composer-error-close"
+              onClick={() => setAttachError(null)}
+              aria-label={copy.dismiss}
+            >
+              ×
+            </button>
+          )}
+        </div>
+      )}
+
+      {attachments.length > 0 && (
+        <div className="attachment-preview-strip" aria-label={copy.attachFile}>
+          {attachments.map((att) => {
+            const isImg = (att.type === "image" || att.type === "video_frame") && att.previewUrl;
+            return (
+              <div key={att.id} className="attachment-chip">
+                {isImg ? (
+                  <img src={att.previewUrl} alt={att.name} className="attachment-thumb" />
+                ) : (
+                  <span className="attachment-icon" aria-hidden="true">
+                    {attachmentIcon(att.type)}
+                  </span>
+                )}
+                <div className="attachment-meta">
+                  <span className="attachment-name">{att.name}</span>
+                  <span className="attachment-size">{formatBytes(att.sizeBytes)}</span>
+                </div>
+                <button
+                  type="button"
+                  className="attachment-remove-btn"
+                  onClick={() => onRemoveAttachment(att.id)}
+                  aria-label={`${copy.removeAttachment} ${att.name}`}
+                  title={copy.removeAttachment}
+                >
+                  ×
+                </button>
+              </div>
+            );
+          })}
+          <span className={`attachment-total ${tooLarge ? "is-over" : ""}`}>
+            {formatBytes(totalBytes)} / 12 MB
+          </span>
+        </div>
+      )}
+
+      {listening && (
+        <div className="voice-listening-pill" role="status">
+          <span className="voice-dot" aria-hidden="true" />
+          <span>{copy.voiceListening}</span>
+        </div>
+      )}
+
       <form className="composer-form" onSubmit={handleFormSubmit}>
+        <input
+          ref={fileInputRef}
+          type="file"
+          className="sr-only"
+          multiple
+          accept="image/png,image/jpeg,image/webp,image/gif,audio/webm,audio/mpeg,audio/mp3,audio/mp4,audio/wav,.m4a,.pdf,.txt,.md,.json,.csv,.docx,video/mp4,video/webm,video/quicktime,.mov"
+          onChange={handleFileChange}
+          aria-hidden="true"
+          tabIndex={-1}
+        />
+
+        <button
+          type="button"
+          className="attach-btn"
+          onClick={() => fileInputRef.current?.click()}
+          aria-label={copy.attachFile}
+          title={copy.attachFile}
+          disabled={loading || processingFiles}
+        >
+          <span aria-hidden="true">📎</span>
+        </button>
+
         <textarea
           ref={textareaRef}
           className="composer-input"
           rows={1}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
+          value={displayedValue}
+          onChange={(e) => {
+            if (!listening) onChange(e.target.value);
+          }}
           onKeyDown={handleKeyDown}
           placeholder={listening ? copy.voiceListening : copy.composerPlaceholder}
           aria-label={copy.composerLabel}
@@ -139,11 +449,11 @@ export function Composer({
           enterKeyHint="send"
         />
 
-        {speechCtor && (
+        {hasVoiceSupport && (
           <button
             type="button"
-            className={`voice-btn ${listening ? "voice-btn-active" : ""}`}
-            onClick={handleToggleVoice}
+            className={`voice-btn ${listening ? "voice-btn-active voice-btn-pulse" : ""}`}
+            onClick={() => void handleToggleVoice()}
             aria-label={listening ? copy.voiceStop : copy.voiceStart}
             aria-pressed={listening}
             title={listening ? copy.voiceStop : copy.voiceStart}

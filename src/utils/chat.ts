@@ -14,6 +14,8 @@ import {
   REQUEST_TIMEOUT_MS,
 } from "../config";
 import type { Lang } from "../i18n";
+import type { GatewayAttachment, StoredAttachmentPreview } from "./attachments";
+import type { Dialect } from "./settings";
 
 export type BrandMode = "logic" | "art";
 export type ChatRole = "user" | "assistant";
@@ -25,6 +27,7 @@ export interface ChatMessage {
   provider?: string;
   model?: string;
   latencyMs?: number;
+  attachments?: StoredAttachmentPreview[];
 }
 
 export interface ChatSessionMeta {
@@ -57,6 +60,8 @@ export interface GatewayRequestBody {
   appId: string;
   messages: Array<{ role: ChatRole; content: string }>;
   systemPrompt: string;
+  modes?: { dialect: Dialect };
+  attachments?: GatewayAttachment[];
 }
 
 export interface ParsedUrlParams {
@@ -225,6 +230,23 @@ export function parseStoredMessages(raw: string | null): ChatMessage[] {
       if (typeof record.latencyMs === "number" && Number.isFinite(record.latencyMs)) {
         message.latencyMs = record.latencyMs;
       }
+      if (Array.isArray(record.attachments)) {
+        const previews: StoredAttachmentPreview[] = [];
+        for (const a of record.attachments) {
+          if (!a || typeof a !== "object") continue;
+          const ar = a as Record<string, unknown>;
+          if (typeof ar.name !== "string" || typeof ar.type !== "string") continue;
+          previews.push({
+            id: typeof ar.id === "string" && ar.id ? ar.id : createId(),
+            type: ar.type as StoredAttachmentPreview["type"],
+            name: ar.name,
+            mimeType: typeof ar.mimeType === "string" ? ar.mimeType : "",
+            sizeBytes: typeof ar.sizeBytes === "number" && Number.isFinite(ar.sizeBytes) ? ar.sizeBytes : 0,
+            previewUrl: typeof ar.previewUrl === "string" ? ar.previewUrl : undefined,
+          });
+        }
+        if (previews.length > 0) message.attachments = previews;
+      }
       valid.push(message);
     }
     return trimMessages(valid, MAX_STORED_MESSAGES);
@@ -293,7 +315,12 @@ export function saveStoredMode(mode: BrandMode): void {
 export function buildGatewayPayload(
   appId: string,
   messages: readonly ChatMessage[],
-  registry: AppsRegistry = APP_CONFIG
+  registry: AppsRegistry = APP_CONFIG,
+  extras?: {
+    systemPromptOverride?: string;
+    dialect?: Dialect;
+    attachments?: GatewayAttachment[];
+  }
 ): GatewayRequestBody {
   const safeAppId = resolveAppId(appId, registry, FALLBACK_APP_ID);
   const config = registry[safeAppId] ?? APP_CONFIG[DEFAULT_APP_ID];
@@ -302,11 +329,18 @@ export function buildGatewayPayload(
     content: m.content,
   }));
 
-  return {
+  const body: GatewayRequestBody = {
     appId: safeAppId,
     messages: recent,
-    systemPrompt: config.systemPrompt,
+    systemPrompt: extras?.systemPromptOverride ?? config.systemPrompt,
   };
+  if (extras?.dialect) {
+    body.modes = { dialect: extras.dialect };
+  }
+  if (extras?.attachments && extras.attachments.length > 0) {
+    body.attachments = extras.attachments;
+  }
+  return body;
 }
 
 export function parseGatewayErrorPayload(
@@ -364,6 +398,9 @@ export async function sendChatRequest(
     signal?: AbortSignal;
     errorCopy: string;
     registry?: AppsRegistry;
+    systemPromptOverride?: string;
+    dialect?: Dialect;
+    attachments?: GatewayAttachment[];
   }
 ): Promise<
   | { ok: true; data: GatewaySuccessResponse }
@@ -385,7 +422,11 @@ export async function sendChatRequest(
   }, REQUEST_TIMEOUT_MS);
 
   try {
-    const payload = buildGatewayPayload(appId, messages, options.registry ?? APP_CONFIG);
+    const payload = buildGatewayPayload(appId, messages, options.registry ?? APP_CONFIG, {
+      systemPromptOverride: options.systemPromptOverride,
+      dialect: options.dialect,
+      attachments: options.attachments,
+    });
     const response = await fetch(`${GATEWAY_URL}/chat`, {
       method: "POST",
       headers: {

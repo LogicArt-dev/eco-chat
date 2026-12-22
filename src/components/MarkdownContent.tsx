@@ -1,5 +1,11 @@
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import type { UiCopy } from "../i18n";
+import {
+  buildSandboxSrcDoc,
+  downloadCodeFile,
+  isRunnableLang,
+  normalizeCodeLang,
+} from "../utils/codeTools";
 import { parseMarkdown, type BlockNode, type InlineNode } from "../utils/markdown";
 
 interface CodeBlockProps {
@@ -10,6 +16,16 @@ interface CodeBlockProps {
 
 function CodeBlock({ lang, code, copy }: CodeBlockProps) {
   const [copied, setCopied] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [runKey, setRunKey] = useState(0);
+
+  const normalizedLang = normalizeCodeLang(lang);
+  const runnable = isRunnableLang(normalizedLang);
+  const lines = useMemo(() => code.split("\n"), [code]);
+  const srcDoc = useMemo(
+    () => (running && runnable ? buildSandboxSrcDoc(normalizedLang, code) : ""),
+    [running, runnable, normalizedLang, code]
+  );
 
   const handleCopy = async () => {
     try {
@@ -21,17 +37,74 @@ function CodeBlock({ lang, code, copy }: CodeBlockProps) {
     }
   };
 
+  const handleRunToggle = () => {
+    if (running) {
+      setRunning(false);
+    } else {
+      setRunKey((k) => k + 1);
+      setRunning(true);
+    }
+  };
+
   return (
     <div className="md-codeblock" dir="ltr">
       <div className="md-codeblock-bar">
-        <span className="md-codeblock-lang">{lang || "text"}</span>
-        <button type="button" className="md-copy-btn" onClick={handleCopy}>
-          {copied ? copy.copied : copy.copyCode}
-        </button>
+        <span className="md-codeblock-lang">{normalizedLang}</span>
+        <div className="md-codeblock-actions">
+          {runnable && (
+            <button
+              type="button"
+              className={`md-copy-btn ${running ? "md-btn-active" : ""}`}
+              onClick={handleRunToggle}
+            >
+              {running ? copy.closePreview : copy.runCode}
+            </button>
+          )}
+          <button
+            type="button"
+            className="md-copy-btn"
+            onClick={() => downloadCodeFile(normalizedLang, code)}
+          >
+            {copy.downloadCode}
+          </button>
+          <button type="button" className="md-copy-btn" onClick={() => void handleCopy()}>
+            {copied ? copy.copied : copy.copyCode}
+          </button>
+        </div>
       </div>
-      <pre className="md-pre">
-        <code>{code}</code>
-      </pre>
+
+      <div className="md-pre-wrap">
+        <div className="md-line-nums" aria-hidden="true">
+          {lines.map((_, idx) => (
+            <span key={idx}>{idx + 1}</span>
+          ))}
+        </div>
+        <pre className="md-pre">
+          <code>{code}</code>
+        </pre>
+      </div>
+
+      {running && runnable && (
+        <div className="md-runner-wrap">
+          <div className="md-runner-bar">
+            <span className="md-runner-label">Sandbox · {normalizedLang}</span>
+            <button
+              type="button"
+              className="md-copy-btn"
+              onClick={() => setRunKey((k) => k + 1)}
+            >
+              {copy.rerunCode}
+            </button>
+          </div>
+          <iframe
+            key={runKey}
+            title={`sandbox-${normalizedLang}`}
+            className="md-runner-frame"
+            sandbox="allow-scripts"
+            srcDoc={srcDoc}
+          />
+        </div>
+      )}
     </div>
   );
 }
