@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>LogicArt Family Bus — Demo</title>
+    <style>
+      :root {
+        --bg: #0b0f14;
+        --panel: #111827;
+        --border: rgba(255, 255, 255, 0.1);
+        --cyan: #00e5ff;
+        --magenta: #ff2daa;
+        --text: #f9fafb;
+        --muted: #9ca3af;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        padding: 24px 16px;
+        background: var(--bg);
+        color: var(--text);
+        font: 14px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+      }
+      .wrap { max-width: 780px; margin: 0 auto; }
+      h1 { margin: 0 0 6px; font-size: 1.35rem; }
+      .sub { margin: 0 0 18px; color: var(--muted); }
+      .bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-bottom: 14px;
+      }
+      button {
+        border: 1px solid var(--border);
+        border-radius: 999px;
+        background: var(--panel);
+        color: var(--text);
+        padding: 8px 14px;
+        font-size: 13px;
+        cursor: pointer;
+      }
+      button.primary {
+        background: var(--cyan);
+        color: #0b0f14;
+        border-color: transparent;
+        font-weight: 700;
+      }
+      button:hover { border-color: var(--cyan); }
+      .status {
+        margin-bottom: 12px;
+        padding: 10px 14px;
+        border-radius: 12px;
+        background: var(--panel);
+        border: 1px solid var(--border);
+        color: var(--cyan);
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+      }
+      pre {
+        margin: 0;
+        padding: 14px;
+        min-height: 240px;
+        max-height: 460px;
+        overflow: auto;
+        border-radius: 14px;
+        background: #070a0e;
+        border: 1px solid var(--border);
+        font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
+        color: #e5e7eb;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <h1>LogicArt Family Bus — SDK Demo</h1>
+      <p class="sub">Open this page in two tabs to test offline BroadcastChannel delivery in real time.</p>
+
+      <div id="status" class="status">Initializing…</div>
+
+      <div class="bar">
+        <button id="btnAnnounce" class="primary" type="button">Announce</button>
+        <button id="btnMission" type="button">Emit note.toMission</button>
+        <button id="btnCleanup" type="button">Emit cleanup.request (confirm)</button>
+        <button id="btnCaps" type="button">Capabilities</button>
+        <button id="btnClearQ" type="button">Clear Queue</button>
+      </div>
+
+      <pre id="log"></pre>
+    </div>
+
+    <script>
+      window.LOGICART_APP = {
+        id: "demo-tab",
+        name: "Bus Demo",
+        capabilities: ["demo.echo", "storage.stats"],
+        listensTo: ["note.toMission", "cleanup.request", "bus.announce", "confirm.request"]
+      };
+    </script>
+    <script src="/sdk/logicart-bus.js"></script>
+    <script>
+      const statusEl = document.getElementById("status");
+      const logEl = document.getElementById("log");
+
+      function addLog(label, data) {
+        const ts = new Date().toISOString().slice(11, 23);
+        const line = "[" + ts + "] " + label + " " + JSON.stringify(data) + "\n";
+        logEl.textContent = line + logEl.textContent;
+      }
+
+      function refreshStatus() {
+        const s = LogicArtBus.status();
+        statusEl.textContent = "channel=" + s.channel + " | online=" + s.online;
+      }
+
+      LogicArtBus.on("*", (payload, env) => {
+        addLog("RX " + env.type, { from: env.from, to: env.to, id: env.id, payload });
+        refreshStatus();
+      });
+
+      document.getElementById("btnAnnounce").addEventListener("click", () => {
+        const id = LogicArtBus.announce();
+        addLog("TX bus.announce", { id });
+      });
+
+      document.getElementById("btnMission").addEventListener("click", () => {
+        const id = LogicArtBus.emit({
+          to: "*",
+          type: "note.toMission",
+          payload: { noteId: "n-1", title: "Launch SDK", date: "2026-12-22", time: "09:00", notes: "Verify offline queue" }
+        });
+        addLog("TX note.toMission", { id });
+      });
+
+      document.getElementById("btnCleanup").addEventListener("click", () => {
+        const id = LogicArtBus.emit({
+          to: "lamsa",
+          type: "cleanup.request",
+          requiresConfirm: true,
+          payload: { sizeMB: 240, paths: ["/cache/tmp"] }
+        });
+        addLog("TX cleanup.request", { id });
+      });
+
+      document.getElementById("btnCaps").addEventListener("click", () => {
+        addLog("CAPS", LogicArtBus.capabilities());
+      });
+
+      document.getElementById("btnClearQ").addEventListener("click", () => {
+        LogicArtBus.clearQueue();
+        addLog("QUEUE", { cleared: true });
+      });
+
+      refreshStatus();
+      document.addEventListener("DOMContentLoaded", refreshStatus, { once: true });
+      addLog("READY", { app: window.LOGICART_APP.id, status: LogicArtBus.status() });
+    </script>
+  </body>
+</html>
