@@ -10,11 +10,15 @@ import {
 } from "react";
 import type { UiCopy } from "../i18n";
 import {
+  ATTACHMENTS_OVER_5MB_AR,
   blobToAudioAttachment,
   calcTotalAttachmentBytes,
   exceedsTotalAttachmentLimit,
   formatBytes,
+  formatMB,
   processUploadedFile,
+  UNSUPPORTED_IMAGE_FORMAT_AR,
+  validateAttachment,
   type ChatAttachment,
 } from "../utils/attachments";
 import { dialectToSpeechLang, type Dialect } from "../utils/settings";
@@ -65,6 +69,7 @@ interface ComposerProps {
   onAddAttachments: (items: ChatAttachment[]) => void;
   onRemoveAttachment: (id: string) => void;
   onSubmit: () => void;
+  onToast?: (message: string) => void;
   focusSignal?: number;
 }
 
@@ -96,6 +101,7 @@ export function Composer({
   onAddAttachments,
   onRemoveAttachment,
   onSubmit,
+  onToast,
   focusSignal = 0,
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -117,10 +123,32 @@ export function Composer({
 
   const totalBytes = useMemo(() => calcTotalAttachmentBytes(attachments), [attachments]);
   const tooLarge = useMemo(() => exceedsTotalAttachmentLimit(attachments), [attachments]);
+  const validationErrors = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const att of attachments) {
+      const err = validateAttachment(att);
+      if (err) map.set(att.id, err);
+    }
+    return map;
+  }, [attachments]);
+  const hasInvalid = validationErrors.size > 0;
   const displayedValue = listening && interimText
     ? `${baseValueRef.current}${baseValueRef.current ? " " : ""}${interimText}`
     : value;
-  const canSend = !loading && !processingFiles && !tooLarge && (value.trim().length > 0 || attachments.length > 0);
+  const canSend =
+    !loading &&
+    !processingFiles &&
+    !tooLarge &&
+    !hasInvalid &&
+    (value.trim().length > 0 || attachments.length > 0);
+
+  const prevTooLargeRef = useRef(false);
+  useEffect(() => {
+    if (tooLarge && !prevTooLargeRef.current) {
+      onToast?.(ATTACHMENTS_OVER_5MB_AR);
+    }
+    prevTooLargeRef.current = tooLarge;
+  }, [tooLarge, onToast]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -278,7 +306,11 @@ export function Composer({
           const items = await processUploadedFile(file);
           collected.push(...items);
         } catch (err) {
-          setAttachError(err instanceof Error ? err.message : "تعذّر معالجة الملف.");
+          const msg = err instanceof Error ? err.message : "تعذّر معالجة الملف.";
+          setAttachError(msg);
+          if (msg === UNSUPPORTED_IMAGE_FORMAT_AR) {
+            onToast?.(UNSUPPORTED_IMAGE_FORMAT_AR);
+          }
         }
       }
       if (collected.length > 0) {
@@ -316,7 +348,12 @@ export function Composer({
     event.preventDefault();
     if (listening) stopVoice();
     if (tooLarge) {
-      setAttachError(copy.attachmentsTooLarge);
+      setAttachError(ATTACHMENTS_OVER_5MB_AR);
+      onToast?.(ATTACHMENTS_OVER_5MB_AR);
+      return;
+    }
+    if (hasInvalid) {
+      setAttachError("احذف المرفقات غير الصالحة قبل الإرسال.");
       return;
     }
     if (canSend) {
@@ -330,7 +367,12 @@ export function Composer({
       event.preventDefault();
       if (listening) stopVoice();
       if (tooLarge) {
-        setAttachError(copy.attachmentsTooLarge);
+        setAttachError(ATTACHMENTS_OVER_5MB_AR);
+        onToast?.(ATTACHMENTS_OVER_5MB_AR);
+        return;
+      }
+      if (hasInvalid) {
+        setAttachError("احذف المرفقات غير الصالحة قبل الإرسال.");
         return;
       }
       if (canSend) {
@@ -355,7 +397,7 @@ export function Composer({
 
       {(attachError || tooLarge) && (
         <div className="composer-error" role="alert">
-          <span>{tooLarge ? copy.attachmentsTooLarge : attachError}</span>
+          <span>{tooLarge ? ATTACHMENTS_OVER_5MB_AR : attachError}</span>
           {attachError && !tooLarge && (
             <button
               type="button"
@@ -373,8 +415,9 @@ export function Composer({
         <div className="attachment-preview-strip" aria-label={copy.attachFile}>
           {attachments.map((att) => {
             const isImg = (att.type === "image" || att.type === "video_frame") && att.previewUrl;
+            const itemError = validationErrors.get(att.id);
             return (
-              <div key={att.id} className="attachment-chip">
+              <div key={att.id} className={`attachment-chip ${itemError ? "is-invalid" : ""}`}>
                 {isImg ? (
                   <img src={att.previewUrl} alt={att.name} className="attachment-thumb" />
                 ) : (
@@ -385,6 +428,11 @@ export function Composer({
                 <div className="attachment-meta">
                   <span className="attachment-name">{att.name}</span>
                   <span className="attachment-size">{formatBytes(att.sizeBytes)}</span>
+                  {itemError && (
+                    <span className="attachment-inline-err" role="alert">
+                      {itemError}
+                    </span>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -398,8 +446,8 @@ export function Composer({
               </div>
             );
           })}
-          <span className={`attachment-total ${tooLarge ? "is-over" : ""}`}>
-            {formatBytes(totalBytes)} / 12 MB
+          <span className={`attachment-total ${tooLarge ? "is-over" : ""}`} role="status">
+            المرفقات: {formatMB(totalBytes)} / 5MB
           </span>
         </div>
       )}
@@ -417,7 +465,7 @@ export function Composer({
           type="file"
           className="sr-only"
           multiple
-          accept="image/png,image/jpeg,image/webp,image/gif,audio/webm,audio/mpeg,audio/mp3,audio/mp4,audio/wav,.m4a,.pdf,.txt,.md,.json,.csv,.docx,video/mp4,video/webm,video/quicktime,.mov"
+          accept="image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif,.heic,.heif,audio/webm,audio/mpeg,audio/mp3,audio/mp4,audio/wav,.m4a,.pdf,.txt,.md,.json,.csv,.docx,video/mp4,video/webm,video/quicktime,.mov"
           onChange={handleFileChange}
           aria-hidden="true"
           tabIndex={-1}

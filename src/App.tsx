@@ -16,8 +16,11 @@ import { MAX_STORED_MESSAGES } from "./config";
 import { useOnlineStatus } from "./hooks/usePWAInstall";
 import { getCopy } from "./i18n";
 import {
+  ATTACHMENTS_OVER_5MB_AR,
   composeMessageWithAttachments,
   exceedsTotalAttachmentLimit,
+  hasInvalidAttachments,
+  logAttachmentSendStats,
   sanitizeAttachmentsForGateway,
   toStoredAttachmentPreviews,
   type ChatAttachment,
@@ -550,9 +553,18 @@ export function App() {
     if ((!trimmed && activeAttachments.length === 0) || loading) return;
 
     if (exceedsTotalAttachmentLimit(activeAttachments)) {
-      setError({ message: copy.attachmentsTooLarge });
-      showToast(copy.attachmentsTooLarge);
+      setError({ message: ATTACHMENTS_OVER_5MB_AR });
+      showToast(ATTACHMENTS_OVER_5MB_AR);
       return;
+    }
+
+    if (hasInvalidAttachments(activeAttachments)) {
+      showToast("احذف المرفقات غير الصالحة قبل الإرسال.");
+      return;
+    }
+
+    if (activeAttachments.length > 0) {
+      logAttachmentSendStats(activeAttachments);
     }
 
     const prevAssistantText =
@@ -636,6 +648,37 @@ export function App() {
       history: messages,
       systemPromptOverride,
       dialect: settings.dialect,
+    });
+  };
+
+  const handleRetryWithoutAttachments = () => {
+    if (loading) return;
+    const baseHistory = lastAttemptRef.current?.history ?? messages;
+    if (baseHistory.length === 0) return;
+
+    const textOnlyHistory = baseHistory.map((m) =>
+      m.attachments ? { ...m, attachments: undefined } : m
+    );
+    const lastUserText =
+      [...textOnlyHistory].reverse().find((m) => m.role === "user")?.content ?? "";
+    const { dialect: effectiveDialect } = resolveEffectiveDialect(lastUserText, settings.dialect);
+    const systemPromptOverride = composeSystemPrompt({
+      basePrompt: activeAppConfig.systemPrompt,
+      dialect: effectiveDialect,
+      userName: settings.userName,
+      codeMode: settings.codeMode,
+      memoryContext: buildMemoryContext(memoryRef.current, lastUserText),
+      diagnosticsMode: isDiagnosticsMessage(lastUserText),
+    });
+
+    setError(null);
+    setMessages(textOnlyHistory);
+    saveSessionMessages(activeSessionId, textOnlyHistory);
+    setAttachments([]);
+    void dispatchRequest(activeSessionId, activeAppId, {
+      history: textOnlyHistory,
+      systemPromptOverride,
+      dialect: effectiveDialect,
     });
   };
 
@@ -859,7 +902,13 @@ export function App() {
           <ErrorBanner
             error={error}
             copy={copy}
+            hasAttachments={Boolean(
+              (lastAttemptRef.current?.attachments && lastAttemptRef.current.attachments.length > 0) ||
+                attachments.length > 0 ||
+                messages.some((m) => m.role === "user" && m.attachments && m.attachments.length > 0)
+            )}
             onRetry={handleRetry}
+            onRetryWithoutAttachments={handleRetryWithoutAttachments}
             onDiagnose={handleDiagnose}
             onDismiss={() => setError(null)}
             retrying={loading}
@@ -891,6 +940,7 @@ export function App() {
           onAddAttachments={handleAddAttachments}
           onRemoveAttachment={handleRemoveAttachment}
           onSubmit={handleSend}
+          onToast={showToast}
           focusSignal={focusSignal}
         />
       </div>

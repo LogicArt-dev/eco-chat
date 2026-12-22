@@ -25,8 +25,10 @@ import {
   calcTotalAttachmentBytes,
   composeMessageWithAttachments,
   exceedsTotalAttachmentLimit,
+  isValidBase64,
   sanitizeAttachmentsForGateway,
   stripDataUrlPrefix,
+  validateAttachment,
   type ChatAttachment,
 } from "./attachments";
 import { cleanTextForSpeech, pickSpeechVoice } from "./speech";
@@ -36,7 +38,8 @@ import {
   isRunnableLang,
   normalizeCodeLang,
 } from "./codeTools";
-import { buildGatewayPayload } from "./chat";
+import { buildGatewayPayload, parseGatewayErrorPayload } from "./chat";
+import { APP_CONFIG } from "../appConfig";
 
 test("Egyptian dialect detection and resolution", () => {
   assert.equal(detectEgyptianDialect("إزاي أنظم وقتي يا صديقي؟"), true);
@@ -182,7 +185,7 @@ test("attachments base64 stripping, message composing, and limits", () => {
     },
   ];
 
-  assert.equal(calcTotalAttachmentBytes(atts), 1546);
+  assert.equal(calcTotalAttachmentBytes(atts), 8);
   assert.equal(exceedsTotalAttachmentLimit(atts), false);
 
   const gw = sanitizeAttachmentsForGateway(atts);
@@ -201,6 +204,76 @@ test("attachments base64 stripping, message composing, and limits", () => {
   });
   assert.deepEqual(payload.modes, { dialect: "ar-msr" });
   assert.equal(payload.attachments?.length, 2);
+});
+
+test("attachment strict validation, 1.5MB image cap, 5MB total cap, and double-prefix stripping", () => {
+  assert.equal(stripDataUrlPrefix("data:image/jpeg;base64,data:image/jpeg;base64,QUJD"), "QUJD");
+  assert.equal(isValidBase64("data:image/png;base64,AAAA"), false);
+  assert.equal(isValidBase64("not base64!@#"), false);
+  assert.equal(isValidBase64("QUJDRA=="), true);
+
+  assert.equal(
+    validateAttachment({
+      id: "bad-mime",
+      type: "image",
+      name: "weird.exe",
+      mimeType: "application/x-msdownload",
+      sizeBytes: 4,
+      dataBase64: "AAAA",
+    }) !== null,
+    true
+  );
+
+  const bigImageB64 = "A".repeat(Math.floor(1.6 * 1024 * 1024));
+  const bigErr = validateAttachment({
+    id: "big-img",
+    type: "image",
+    name: "huge.jpg",
+    mimeType: "image/jpeg",
+    sizeBytes: bigImageB64.length,
+    dataBase64: bigImageB64,
+  });
+  assert.ok(bigErr?.includes("1.5MB"));
+
+  const over5Mb: ChatAttachment[] = [
+    { id: "a", type: "pdf", name: "1.pdf", mimeType: "application/pdf", sizeBytes: 0, dataBase64: "A".repeat(3 * 1024 * 1024) },
+    { id: "b", type: "pdf", name: "2.pdf", mimeType: "application/pdf", sizeBytes: 0, dataBase64: "B".repeat(2.5 * 1024 * 1024) },
+  ];
+  assert.equal(exceedsTotalAttachmentLimit(over5Mb), true);
+});
+
+test("error banner payload expands details for 400/413/503 and preserves stage/rawBody", () => {
+  for (const status of [400, 413, 503]) {
+    const err = parseGatewayErrorPayload(
+      { error: "bad payload", details: [{ stage: "image_decode", httpStatus: status, message: "Invalid base64" }] },
+      "تعذّر إتمام الطلب",
+      status
+    );
+    assert.equal(err.httpStatus, status);
+    assert.equal(err.expandDetails, true);
+    assert.equal(err.details?.[0].stage, "image_decode");
+    assert.ok(err.rawBody);
+  }
+});
+
+test("personality block and image analysis protocol injected into ALL apps without duplication", () => {
+  for (const id of ["logicart", "lulu", "sakina", "hasem", "default"]) {
+    const sp = APP_CONFIG[id].systemPrompt;
+    assert.ok(sp.includes("[الشخصية والنبرة — رفيق Rafeeq]"), `${id} missing personality block`);
+    assert.ok(sp.includes("نبرهن، لا نعد."), `${id} missing golden rule`);
+    assert.ok(sp.includes("بيان (Bayan)"), `${id} missing Bayan note`);
+    assert.ok(sp.includes("[تحليل الصور والترجمة]"), `${id} missing image protocol`);
+    const composed = composeSystemPrompt({ basePrompt: sp, dialect: "ar-msr" });
+    assert.equal(composed.split("[الشخصية والنبرة — رفيق Rafeeq]").length - 1, 1, `${id} duplicated personality`);
+    assert.equal(composed.split("[تحليل الصور والترجمة]").length - 1, 1, `${id} duplicated image protocol`);
+  }
+
+  const runtimeAppPrompt = composeSystemPrompt({
+    basePrompt: "أنت مساعد تطبيق جديد.",
+    dialect: "ar-fusha",
+  });
+  assert.ok(runtimeAppPrompt.includes("[الشخصية والنبرة — رفيق Rafeeq]"));
+  assert.ok(runtimeAppPrompt.includes("[تحليل الصور والترجمة]"));
 });
 
 test("speech cleanup & voice picker", () => {

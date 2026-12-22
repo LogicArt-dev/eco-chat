@@ -40,13 +40,17 @@ export interface ChatSessionMeta {
 
 export interface GatewayErrorDetail {
   provider: string;
+  stage?: string;
   httpStatus: number;
   message: string;
 }
 
 export interface ChatErrorState {
   message: string;
+  httpStatus?: number;
   details?: GatewayErrorDetail[];
+  rawBody?: unknown;
+  expandDetails?: boolean;
 }
 
 export interface GatewaySuccessResponse {
@@ -345,10 +349,11 @@ export function buildGatewayPayload(
 
 export function parseGatewayErrorPayload(
   body: unknown,
-  fallbackMessage: string
+  fallbackMessage: string,
+  httpStatus?: number
 ): ChatErrorState {
   if (!body || typeof body !== "object") {
-    return { message: fallbackMessage };
+    return httpStatus ? { message: fallbackMessage, httpStatus } : { message: fallbackMessage };
   }
 
   const record = body as Record<string, unknown>;
@@ -358,8 +363,11 @@ export function parseGatewayErrorPayload(
     for (const item of record.details) {
       if (!item || typeof item !== "object") continue;
       const d = item as Record<string, unknown>;
+      const provider = typeof d.provider === "string" && d.provider ? d.provider : "unknown";
+      const stage = typeof d.stage === "string" && d.stage ? d.stage : undefined;
       parsedDetails.push({
-        provider: typeof d.provider === "string" ? d.provider : "unknown",
+        provider,
+        ...(stage ? { stage } : {}),
         httpStatus:
           typeof d.httpStatus === "number" && Number.isFinite(d.httpStatus)
             ? d.httpStatus
@@ -372,7 +380,16 @@ export function parseGatewayErrorPayload(
     }
   }
 
-  return details ? { message: fallbackMessage, details } : { message: fallbackMessage };
+  const shouldExpand =
+    Boolean(details && details.length > 0) &&
+    (httpStatus === undefined || httpStatus === 400 || httpStatus === 413 || httpStatus === 503 || httpStatus >= 400);
+
+  return {
+    message: fallbackMessage,
+    ...(httpStatus ? { httpStatus } : {}),
+    ...(details ? { details, expandDetails: shouldExpand } : {}),
+    rawBody: body,
+  };
 }
 
 export function parseGatewaySuccessPayload(body: unknown): GatewaySuccessResponse | null {
@@ -447,10 +464,11 @@ export async function sendChatRequest(
     }
 
     if (!response.ok) {
+      console.error("[ChatError]", { status: response.status, body: parsed ?? rawText });
       return {
         ok: false,
         aborted: false,
-        error: parseGatewayErrorPayload(parsed, options.errorCopy),
+        error: parseGatewayErrorPayload(parsed, options.errorCopy, response.status),
       };
     }
 

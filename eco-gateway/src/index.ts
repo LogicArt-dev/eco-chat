@@ -114,9 +114,19 @@ interface RateLimitBucket {
 }
 
 interface ProviderErrorDetail {
-  provider: ProviderName;
-  httpStatus: number;
-  message: string;
+  provider?: ProviderName;
+  stage?: string;
+  httpStatus?: number;
+  geminiErrorCode?: number | string;
+  geminiErrorStatus?: string;
+  errorName?: string;
+  errorMessage?: string;
+  index?: number;
+  field?: string;
+  reason?: string;
+  maxMB?: number;
+  receivedMB?: number;
+  message?: string;
 }
 
 interface GatewaySuccessResponse {
@@ -130,6 +140,11 @@ interface UpstreamCallError {
   ok: false;
   status: number;
   message: string;
+  stage?: string;
+  geminiErrorCode?: number | string;
+  geminiErrorStatus?: string;
+  errorName?: string;
+  errorMessage?: string;
 }
 
 interface DiscoverySuccess {
@@ -258,8 +273,11 @@ const PROVIDER_ORDER: readonly ProviderName[] = [
 ];
 
 const TEST_PROMPT = "قل: تم الاتصال بنجاح";
-const MAX_BODY_BYTES = 15 * 1024 * 1024;
-const MAX_ATTACHMENTS_BYTES = 12 * 1024 * 1024;
+const MAX_BODY_BYTES = 6 * 1024 * 1024;
+const MAX_IMAGE_ATTACHMENT_BYTES = 2 * 1024 * 1024;
+const MAX_ATTACHMENTS_BYTES = 5 * 1024 * 1024;
+const MIN_BASE64_LENGTH = 100;
+const BASE64_REGEX = /^[A-Za-z0-9+/]+={0,2}$/;
 const MAX_IP_REQUESTS_PER_MIN = 100;
 const MAX_APP_REQUESTS_PER_MIN = 120;
 const RATE_LIMIT_WINDOW_MS = 60 * 1000;
@@ -269,8 +287,10 @@ const OPENROUTER_MODEL_COOLDOWN_MS = 30 * 1000;
 const INVALID_COOLDOWN_MS = 60 * 60 * 1000;
 const UPSTREAM_TIMEOUT_MS = 25000;
 const MULTIMODAL_TIMEOUT_MS = 45000;
-const ERROR_MESSAGE_MAX_LEN = 120;
+const ERROR_MESSAGE_MAX_LEN = 200;
+const FETCH_ERROR_MAX_LEN = 150;
 const GEMINI_MAX_OUTPUT_TOKENS = 800;
+const GEMINI_MULTIMODAL_MAX_OUTPUT_TOKENS = 1500;
 const GEMINI_TEMPERATURE = 0.7;
 const OPENROUTER_REFERER = "https://eco-chat.logicart.workers.dev";
 const OPENROUTER_TITLE = "EcoEcosystem";
@@ -414,8 +434,11 @@ function redactSecrets(input: unknown, extraSecrets?: readonly string[]): string
     .replace(/sk-or-[A-Za-z0-9_-]+/g, "[REDACTED]")
     .replace(/csk-[A-Za-z0-9_-]+/g, "[REDACTED]")
     .replace(/Bearer\s+[^\s"',;)]+/gi, "Bearer [REDACTED]")
-    .replace(/data:[^;\s]+;base64,[A-Za-z0-9+/=_-]+/gi, "data:[REDACTED];base64,[REDACTED]")
-    .replace(/[A-Za-z0-9+/=]{100,}/g, "[BASE64_REDACTED]");
+    .replace(
+      /data:[^;\s]+;base64,([A-Za-z0-9+/=_-]+)/gi,
+      (_match, b64: string) => `<base64:${b64.length}b>`,
+    )
+    .replace(/[A-Za-z0-9+/=]{100,}/g, (match) => `<base64:${match.length}b>`);
 }
 
 function truncateAndRedact(
@@ -544,13 +567,52 @@ async function readTextWithByteLimit(
   return { ok: true, text: new TextDecoder().decode(combined) };
 }
 
+function bytesToMB(bytes: number): number {
+  return Number((bytes / (1024 * 1024)).toFixed(2));
+}
+
+function readDataUrlMime(rawData: string): string | null {
+  const match = rawData.trim().match(/^data:([^;]+);base64,/i);
+  return match ? match[1].trim().toLowerCase() : null;
+}
+
+function isAllowedAttachmentMime(mime: string): boolean {
+  const lower = mime.trim().toLowerCase();
+  return (
+    lower.startsWith("image/") ||
+    lower.startsWith("audio/") ||
+    lower === "application/pdf"
+  );
+}
+
 function stripDataUrlPrefix(rawData: string): string {
   return rawData.trim().replace(/^data:[^;]+;base64,/i, "").trim();
 }
 
+function payloadTooLargeResponse(
+  maxMB: number,
+  receivedBytes: number,
+  reason?: string,
+): Response {
+  const detail: ProviderErrorDetail = {
+    stage: "size_check",
+    maxMB,
+    receivedMB: bytesToMB(receivedBytes),
+  };
+  if (reason) detail.reason = reason;
+  return jsonResponse({ error: "PAYLOAD_TOO_LARGE", details: [detail] }, 413);
+}
+
 function validateChatRequest(
   payload: unknown,
-): { ok: true; data: ChatRequestBody } | { ok: false; status: number; error: string } {
+):
+  | { ok: true; data: ChatRequestBody }
+  | {
+      ok: false;
+      status: number;
+      error: string;
+      details?: ProviderErrorDetail[];
+    } {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return { ok: false, status: 400, error: "Request body must be a JSON object" };
   }
@@ -606,7 +668,14 @@ function validateChatRequest(
   let attachments: ChatAttachment[] | undefined;
   if (record.attachments !== undefined) {
     if (!Array.isArray(record.attachments)) {
-      return { ok: false, status: 400, error: "attachments must be an array" };
+      return {
+        ok: false,
+        status: 400,
+        error: "INVALID_ATTACHMENT",
+        details: [
+          { stage: "validation", index: -1, field: "type", reason: "attachments must be an array" },
+        ],
+      };
     }
     if (record.attachments.length > 0) {
       attachments = [];
@@ -614,7 +683,14 @@ function validateChatRequest(
       for (let i = 0; i < record.attachments.length; i++) {
         const item = record.attachments[i];
         if (!item || typeof item !== "object" || Array.isArray(item)) {
-          return { ok: false, status: 400, error: `attachments[${i}] must be an object` };
+          return {
+            ok: false,
+            status: 400,
+            error: "INVALID_ATTACHMENT",
+            details: [
+              { stage: "validation", index: i, field: "type", reason: "Attachment must be an object" },
+            ],
+          };
         }
         const att = item as Record<string, unknown>;
         if (
@@ -626,21 +702,65 @@ function validateChatRequest(
           return {
             ok: false,
             status: 400,
-            error: `attachments[${i}].type must be "image", "audio", "pdf", or "video_frame"`,
+            error: "INVALID_ATTACHMENT",
+            details: [
+              {
+                stage: "validation",
+                index: i,
+                field: "type",
+                reason: 'type must be "image", "audio", "pdf", or "video_frame"',
+              },
+            ],
           };
         }
-        if (typeof att.mime !== "string" || att.mime.trim().length === 0) {
+        const rawMime = typeof att.mime === "string" ? att.mime.trim() : "";
+        if (rawMime.length === 0) {
           return {
             ok: false,
             status: 400,
-            error: `attachments[${i}].mime must be a non-empty string`,
+            error: "INVALID_ATTACHMENT",
+            details: [
+              {
+                stage: "validation",
+                index: i,
+                field: "mime",
+                reason: "mime must be a non-empty string",
+              },
+            ],
+          };
+        }
+        const effectiveMime =
+          att.type === "video_frame" && rawMime.toLowerCase().startsWith("video/")
+            ? "image/jpeg"
+            : rawMime;
+        if (!isAllowedAttachmentMime(effectiveMime)) {
+          return {
+            ok: false,
+            status: 400,
+            error: "INVALID_ATTACHMENT",
+            details: [
+              {
+                stage: "validation",
+                index: i,
+                field: "mime",
+                reason: 'mime must start with "image/" or "audio/" or equal "application/pdf"',
+              },
+            ],
           };
         }
         if (typeof att.data !== "string") {
           return {
             ok: false,
             status: 400,
-            error: `attachments[${i}].data must be a base64 string`,
+            error: "INVALID_ATTACHMENT",
+            details: [
+              {
+                stage: "validation",
+                index: i,
+                field: "data",
+                reason: "data must be a base64 string",
+              },
+            ],
           };
         }
         const cleanedData = stripDataUrlPrefix(att.data);
@@ -648,7 +768,34 @@ function validateChatRequest(
           return {
             ok: false,
             status: 400,
-            error: `attachments[${i}].data must be non-empty base64`,
+            error: "INVALID_ATTACHMENT",
+            details: [
+              {
+                stage: "validation",
+                index: i,
+                field: "data",
+                reason: "data is empty after stripping data: prefix",
+              },
+            ],
+          };
+        }
+        if (
+          (att.type === "image" || att.type === "video_frame") &&
+          cleanedData.length > MAX_IMAGE_ATTACHMENT_BYTES
+        ) {
+          return {
+            ok: false,
+            status: 413,
+            error: "PAYLOAD_TOO_LARGE",
+            details: [
+              {
+                stage: "size_check",
+                index: i,
+                maxMB: 2,
+                receivedMB: bytesToMB(cleanedData.length),
+                reason: "Image attachment exceeds 2MB base64 limit",
+              },
+            ],
           };
         }
         totalBase64Bytes += cleanedData.length;
@@ -656,18 +803,61 @@ function validateChatRequest(
           return {
             ok: false,
             status: 413,
-            error: "Total attachments payload exceeds 12MB limit",
+            error: "PAYLOAD_TOO_LARGE",
+            details: [
+              {
+                stage: "size_check",
+                index: i,
+                maxMB: 5,
+                receivedMB: bytesToMB(totalBase64Bytes),
+                reason: "Total attachments exceed 5MB base64 limit",
+              },
+            ],
+          };
+        }
+        if (cleanedData.length < MIN_BASE64_LENGTH) {
+          return {
+            ok: false,
+            status: 400,
+            error: "INVALID_ATTACHMENT",
+            details: [
+              {
+                stage: "validation",
+                index: i,
+                field: "data",
+                reason: `data is too short (${cleanedData.length} chars; minimum is ${MIN_BASE64_LENGTH})`,
+              },
+            ],
+          };
+        }
+        if (!BASE64_REGEX.test(cleanedData)) {
+          return {
+            ok: false,
+            status: 400,
+            error: "INVALID_ATTACHMENT",
+            details: [
+              {
+                stage: "validation",
+                index: i,
+                field: "data",
+                reason: `data contains invalid base64 characters (<base64:${cleanedData.length}b>)`,
+              },
+            ],
           };
         }
         const normalized: ChatAttachment = {
           type: att.type,
-          mime: att.type === "video_frame" ? "image/jpeg" : att.mime.trim(),
+          mime: att.type === "video_frame" ? "image/jpeg" : effectiveMime,
           data: cleanedData,
         };
         if (typeof att.filename === "string" && att.filename.trim().length > 0) {
           normalized.filename = att.filename.trim();
         }
-        if (typeof att.sizeBytes === "number" && Number.isFinite(att.sizeBytes) && att.sizeBytes >= 0) {
+        if (
+          typeof att.sizeBytes === "number" &&
+          Number.isFinite(att.sizeBytes) &&
+          att.sizeBytes >= 0
+        ) {
           normalized.sizeBytes = att.sizeBytes;
         }
         attachments.push(normalized);
@@ -713,6 +903,148 @@ function validateChatRequest(
   return {
     ok: true,
     data: { appId: record.appId.trim(), messages, systemPrompt, attachments, modes },
+  };
+}
+
+function debugInspectAttachment(payload: unknown): {
+  valid: boolean;
+  stage: "size" | "mime" | "base64" | "ok";
+  reason: string;
+  sizeBytes: number;
+  mimeDetected: string | null;
+  base64Valid: boolean;
+  estimatedMB: number;
+} {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return {
+      valid: false,
+      stage: "base64",
+      reason: "Request body must be a JSON object with an attachment field",
+      sizeBytes: 0,
+      mimeDetected: null,
+      base64Valid: false,
+      estimatedMB: 0,
+    };
+  }
+  const attRaw = (payload as Record<string, unknown>).attachment;
+  if (!attRaw || typeof attRaw !== "object" || Array.isArray(attRaw)) {
+    return {
+      valid: false,
+      stage: "base64",
+      reason: "attachment must be an object",
+      sizeBytes: 0,
+      mimeDetected: null,
+      base64Valid: false,
+      estimatedMB: 0,
+    };
+  }
+  const att = attRaw as Record<string, unknown>;
+  const rawType = typeof att.type === "string" ? att.type : "";
+  const rawMime = typeof att.mime === "string" ? att.mime.trim() : "";
+  const rawData = typeof att.data === "string" ? att.data : "";
+  const detectedPrefixMime = rawData ? readDataUrlMime(rawData) : null;
+  const cleanedData = rawData ? stripDataUrlPrefix(rawData) : "";
+  const sizeBytes = cleanedData.length;
+  const estimatedMB = bytesToMB(sizeBytes);
+  const mimeDetected = detectedPrefixMime || (rawMime.length > 0 ? rawMime.toLowerCase() : null);
+  const base64Valid =
+    cleanedData.length >= MIN_BASE64_LENGTH && BASE64_REGEX.test(cleanedData);
+
+  const isImage = rawType === "image" || rawType === "video_frame";
+  if (isImage && sizeBytes > MAX_IMAGE_ATTACHMENT_BYTES) {
+    return {
+      valid: false,
+      stage: "size",
+      reason: `Image attachment exceeds 2MB base64 limit (${estimatedMB}MB)`,
+      sizeBytes,
+      mimeDetected,
+      base64Valid: false,
+      estimatedMB,
+    };
+  }
+  if (sizeBytes > MAX_ATTACHMENTS_BYTES) {
+    return {
+      valid: false,
+      stage: "size",
+      reason: `Attachment exceeds 5MB base64 limit (${estimatedMB}MB)`,
+      sizeBytes,
+      mimeDetected,
+      base64Valid: false,
+      estimatedMB,
+    };
+  }
+  if (
+    rawType !== "image" &&
+    rawType !== "audio" &&
+    rawType !== "pdf" &&
+    rawType !== "video_frame"
+  ) {
+    return {
+      valid: false,
+      stage: "mime",
+      reason: 'type must be "image", "audio", "pdf", or "video_frame"',
+      sizeBytes,
+      mimeDetected,
+      base64Valid,
+      estimatedMB,
+    };
+  }
+  const effectiveMime =
+    rawType === "video_frame" && rawMime.toLowerCase().startsWith("video/")
+      ? "image/jpeg"
+      : rawMime;
+  if (!effectiveMime || !isAllowedAttachmentMime(effectiveMime)) {
+    return {
+      valid: false,
+      stage: "mime",
+      reason: 'mime must start with "image/" or "audio/" or equal "application/pdf"',
+      sizeBytes,
+      mimeDetected,
+      base64Valid,
+      estimatedMB,
+    };
+  }
+  if (cleanedData.length === 0) {
+    return {
+      valid: false,
+      stage: "base64",
+      reason: "data is empty after stripping data: prefix",
+      sizeBytes: 0,
+      mimeDetected,
+      base64Valid: false,
+      estimatedMB: 0,
+    };
+  }
+  if (cleanedData.length < MIN_BASE64_LENGTH) {
+    return {
+      valid: false,
+      stage: "base64",
+      reason: `data is too short (${cleanedData.length} chars; minimum is ${MIN_BASE64_LENGTH})`,
+      sizeBytes,
+      mimeDetected,
+      base64Valid: false,
+      estimatedMB,
+    };
+  }
+  if (!BASE64_REGEX.test(cleanedData)) {
+    return {
+      valid: false,
+      stage: "base64",
+      reason: `data contains invalid base64 characters (<base64:${sizeBytes}b>)`,
+      sizeBytes,
+      mimeDetected,
+      base64Valid: false,
+      estimatedMB,
+    };
+  }
+  return {
+    valid: true,
+    stage: "ok",
+    reason: "Attachment is valid for Gemini multimodal requests",
+    sizeBytes,
+    mimeDetected,
+    base64Valid: true,
+    estimatedMB,
   };
 }
 
@@ -938,6 +1270,7 @@ function buildGeminiPayload(
   model?: string,
   attachments?: readonly ChatAttachment[],
 ): GeminiPayload {
+  const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
   const systemParts: string[] = [];
   const contents: GeminiPayload["contents"] = [];
   let lastUserContentIndex = -1;
@@ -955,7 +1288,7 @@ function buildGeminiPayload(
       lastUserContentIndex = contents.length - 1;
     }
   }
-  if (attachments && attachments.length > 0) {
+  if (hasAttachments) {
     const inlineParts: GeminiPart[] = attachments.map((att) => ({
       inline_data: {
         mime_type: att.type === "video_frame" ? "image/jpeg" : att.mime,
@@ -973,9 +1306,15 @@ function buildGeminiPayload(
   }
   const generationConfig: GeminiPayload["generationConfig"] = {
     temperature: GEMINI_TEMPERATURE,
-    maxOutputTokens: GEMINI_MAX_OUTPUT_TOKENS,
+    maxOutputTokens: hasAttachments
+      ? GEMINI_MULTIMODAL_MAX_OUTPUT_TOKENS
+      : GEMINI_MAX_OUTPUT_TOKENS,
   };
-  if (typeof model === "string" && model.toLowerCase().includes("2.5")) {
+  if (
+    !hasAttachments &&
+    typeof model === "string" &&
+    model.toLowerCase().includes("2.5")
+  ) {
     generationConfig.thinkingConfig = { thinkingBudget: 0 };
   }
   const body: GeminiPayload = { contents, generationConfig };
@@ -1157,18 +1496,91 @@ function cooldownModel(slotId: string, model: string): void {
 function describeThrownError(
   err: unknown,
   allSecrets: readonly string[],
-): { status: number; message: string } {
+): { status: number; errorName: string; errorMessage: string; message: string } {
   if (err && typeof err === "object") {
-    const name = (err as { name?: unknown }).name;
-    if (name === "TimeoutError" || name === "AbortError") {
-      return { status: 504, message: "Upstream request timed out" };
+    const rawName = (err as { name?: unknown }).name;
+    const errorName = typeof rawName === "string" && rawName.length > 0 ? rawName : "Error";
+    if (errorName === "TimeoutError" || errorName === "AbortError") {
+      const msg = "Upstream request timed out";
+      return { status: 504, errorName, errorMessage: msg, message: msg };
     }
-    const msg = (err as { message?: unknown }).message;
-    if (typeof msg === "string" && msg.length > 0) {
-      return { status: 502, message: truncateAndRedact(msg, allSecrets) };
+    const rawMsg = (err as { message?: unknown }).message;
+    if (typeof rawMsg === "string" && rawMsg.length > 0) {
+      const redacted = truncateAndRedact(rawMsg, allSecrets, FETCH_ERROR_MAX_LEN);
+      return { status: 502, errorName, errorMessage: redacted, message: redacted };
     }
+    return { status: 502, errorName, errorMessage: errorName, message: errorName };
   }
-  return { status: 502, message: "Upstream network error" };
+  const msg = "Upstream network error";
+  return { status: 502, errorName: "Error", errorMessage: msg, message: msg };
+}
+
+function parseGeminiApiError(
+  rawText: string,
+  status: number,
+  allSecrets: readonly string[],
+): {
+  geminiErrorCode?: number | string;
+  geminiErrorStatus?: string;
+  message: string;
+} {
+  try {
+    const parsed = JSON.parse(rawText) as {
+      error?: {
+        code?: number | string;
+        status?: string;
+        message?: string;
+      };
+    };
+    if (parsed && parsed.error && typeof parsed.error === "object") {
+      const out: {
+        geminiErrorCode?: number | string;
+        geminiErrorStatus?: string;
+        message: string;
+      } = {
+        message: truncateAndRedact(
+          parsed.error.message || `HTTP ${status}`,
+          allSecrets,
+          200,
+        ),
+      };
+      if (
+        typeof parsed.error.code === "number" ||
+        typeof parsed.error.code === "string"
+      ) {
+        out.geminiErrorCode = parsed.error.code;
+      }
+      if (typeof parsed.error.status === "string" && parsed.error.status.length > 0) {
+        out.geminiErrorStatus = parsed.error.status;
+      }
+      return out;
+    }
+  } catch {
+    // Non-JSON error body; fall through.
+  }
+  return {
+    message: truncateAndRedact(rawText || `HTTP ${status}`, allSecrets, 200) || `HTTP ${status}`,
+  };
+}
+
+function formatCompletionErrorDetail(
+  provider: ProviderName,
+  err: UpstreamCallError,
+  allSecrets: readonly string[],
+): ProviderErrorDetail {
+  const detail: ProviderErrorDetail = {
+    provider,
+    httpStatus: err.status,
+    message: truncateAndRedact(err.message, allSecrets, 200),
+  };
+  if (err.stage) detail.stage = err.stage;
+  if (err.geminiErrorCode !== undefined) detail.geminiErrorCode = err.geminiErrorCode;
+  if (err.geminiErrorStatus !== undefined) detail.geminiErrorStatus = err.geminiErrorStatus;
+  if (err.errorName !== undefined) detail.errorName = err.errorName;
+  if (err.errorMessage !== undefined) {
+    detail.errorMessage = truncateAndRedact(err.errorMessage, allSecrets, FETCH_ERROR_MAX_LEN);
+  }
+  return detail;
 }
 
 function getModelCacheKey(provider: ProviderName, slotId: string): string {
@@ -1372,14 +1784,33 @@ async function invokeProviderChat(
     });
   } catch (err) {
     const described = describeThrownError(err, allSecrets);
-    return { ok: false, status: described.status, message: described.message };
+    return {
+      ok: false,
+      status: described.status,
+      stage: "fetch",
+      errorName: described.errorName,
+      errorMessage: described.errorMessage,
+      message: described.message,
+    };
   }
 
   if (!response.ok) {
     const rawText = await response.text().catch(() => "");
+    if (provider === "gemini") {
+      const parsedErr = parseGeminiApiError(rawText, response.status, allSecrets);
+      return {
+        ok: false,
+        status: response.status,
+        stage: "gemini_api",
+        geminiErrorCode: parsedErr.geminiErrorCode,
+        geminiErrorStatus: parsedErr.geminiErrorStatus,
+        message: parsedErr.message,
+      };
+    }
     return {
       ok: false,
       status: response.status,
+      stage: "provider_api",
       message: extractErrorMessage(rawText, response.status, allSecrets),
     };
   }
@@ -1571,11 +2002,7 @@ async function runWithRotation(
           break;
         }
         if (lastError) {
-          details.push({
-            provider,
-            httpStatus: lastError.status,
-            message: truncateAndRedact(lastError.message, allSecrets),
-          });
+          details.push(formatCompletionErrorDetail(provider, lastError, allSecrets));
         }
         continue;
       }
@@ -2228,9 +2655,57 @@ export default {
       return jsonResponse(result.result, 200);
     }
 
+    if (path === "/debug/attachment" && method === "POST") {
+      if (!isAuthorizedDebugToken(url, env)) {
+        return jsonResponse({ error: "Unauthorized" }, 401);
+      }
+      const bodyResult = await readTextWithByteLimit(request, MAX_BODY_BYTES);
+      if (!bodyResult.ok) {
+        return jsonResponse(
+          {
+            valid: false,
+            stage: "size",
+            reason: bodyResult.error,
+            sizeBytes: MAX_BODY_BYTES + 1,
+            mimeDetected: null,
+            base64Valid: false,
+            estimatedMB: bytesToMB(MAX_BODY_BYTES),
+          },
+          bodyResult.status,
+        );
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(bodyResult.text);
+      } catch {
+        return jsonResponse(
+          {
+            valid: false,
+            stage: "base64",
+            reason: "Invalid JSON body",
+            sizeBytes: 0,
+            mimeDetected: null,
+            base64Valid: false,
+            estimatedMB: 0,
+          },
+          400,
+        );
+      }
+      const report = debugInspectAttachment(parsed);
+      return jsonResponse(report, report.valid ? 200 : report.stage === "size" ? 413 : 400);
+    }
+
     if (path === "/chat" && method === "POST") {
       const bodyResult = await readTextWithByteLimit(request, MAX_BODY_BYTES);
       if (!bodyResult.ok) {
+        if (bodyResult.status === 413) {
+          const contentLen = Number(request.headers.get("content-length") ?? "0");
+          return payloadTooLargeResponse(
+            6,
+            Number.isFinite(contentLen) && contentLen > 0 ? contentLen : MAX_BODY_BYTES + 1,
+            "Request body exceeds 6MB limit",
+          );
+        }
         return jsonResponse({ error: bodyResult.error }, bodyResult.status);
       }
       let parsed: unknown;
@@ -2241,6 +2716,12 @@ export default {
       }
       const validation = validateChatRequest(parsed);
       if (!validation.ok) {
+        if (validation.details) {
+          return jsonResponse(
+            { error: validation.error, details: validation.details },
+            validation.status,
+          );
+        }
         return jsonResponse({ error: validation.error }, validation.status);
       }
       if (

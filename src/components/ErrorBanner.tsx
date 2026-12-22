@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import type { UiCopy } from "../i18n";
 import type { ChatErrorState } from "../utils/chat";
 
@@ -5,6 +6,8 @@ interface ErrorBannerProps {
   error: ChatErrorState;
   copy: UiCopy;
   onRetry: () => void;
+  onRetryWithoutAttachments?: () => void;
+  hasAttachments?: boolean;
   onDiagnose: () => void;
   onDismiss: () => void;
   retrying: boolean;
@@ -14,10 +17,38 @@ export function ErrorBanner({
   error,
   copy,
   onRetry,
+  onRetryWithoutAttachments,
+  hasAttachments = false,
   onDiagnose,
   onDismiss,
   retrying,
 }: ErrorBannerProps) {
+  const [copiedErr, setCopiedErr] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(Boolean(error.expandDetails));
+
+  useEffect(() => {
+    setDetailsOpen(Boolean(error.expandDetails));
+    setCopiedErr(false);
+  }, [error]);
+
+  const handleCopyErrorJson = async () => {
+    const payload = {
+      message: error.message,
+      ...(error.httpStatus ? { httpStatus: error.httpStatus } : {}),
+      ...(error.details ? { details: error.details } : {}),
+      ...(error.rawBody !== undefined ? { rawBody: error.rawBody } : {}),
+    };
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
+      setCopiedErr(true);
+      window.setTimeout(() => setCopiedErr(false), 1800);
+    } catch {
+      // Ignore clipboard failures in restricted frames
+    }
+  };
+
+  const hasDetails = Boolean(error.details && error.details.length > 0);
+
   return (
     <div className="error-banner" role="alert">
       <div className="error-banner-inner">
@@ -41,10 +72,28 @@ export function ErrorBanner({
             </svg>
             <span className="error-message" dir="auto">
               {error.message}
+              {error.httpStatus ? ` (HTTP ${error.httpStatus})` : ""}
             </span>
           </div>
 
           <div className="error-banner-actions">
+            {hasAttachments && onRetryWithoutAttachments && (
+              <button
+                type="button"
+                className="error-retry-plain-btn"
+                onClick={onRetryWithoutAttachments}
+                disabled={retrying}
+              >
+                إعادة المحاولة بدون المرفقات
+              </button>
+            )}
+            <button
+              type="button"
+              className="error-copy-btn"
+              onClick={() => void handleCopyErrorJson()}
+            >
+              {copiedErr ? "تم نسخ التفاصيل" : "نسخ تفاصيل الخطأ"}
+            </button>
             <button
               type="button"
               className="error-diagnose-btn"
@@ -86,18 +135,19 @@ export function ErrorBanner({
           </div>
         </div>
 
-        {error.details && error.details.length > 0 && (
-          <details className="error-details">
+        {hasDetails && (
+          <details
+            className="error-details"
+            open={detailsOpen}
+            onToggle={(e) => setDetailsOpen(e.currentTarget.open)}
+          >
             <summary className="error-details-summary">{copy.technicalDetails}</summary>
             <ul className="error-details-list" dir="ltr">
-              {error.details.map((item, index) => (
+              {error.details!.map((item, index) => (
                 <li key={`${item.provider}-${index}`} className="error-detail-row">
                   <span className="error-detail-meta">
-                    {item.provider} · HTTP {item.httpStatus || "—"}
+                    {item.stage || item.provider} • {item.httpStatus || "—"} • {item.message || "—"}
                   </span>
-                  {item.message ? (
-                    <span className="error-detail-msg">{item.message}</span>
-                  ) : null}
                 </li>
               ))}
             </ul>

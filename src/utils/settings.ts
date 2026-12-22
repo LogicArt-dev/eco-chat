@@ -1,3 +1,4 @@
+import { IMAGE_ANALYSIS_PROTOCOL, RAFEEQ_PERSONALITY_BLOCK } from "../appConfig";
 import { SETTINGS_STORAGE_KEY } from "../config";
 import type { ChatErrorState } from "./chat";
 
@@ -162,7 +163,14 @@ export function composeSystemPrompt(options: {
   memoryContext?: string;
   diagnosticsMode?: boolean;
 }): string {
-  const sections: string[] = [options.basePrompt.trim()];
+  const base = options.basePrompt.trim();
+  const sections: string[] = [base];
+  if (!base.includes("[الشخصية والنبرة — رفيق Rafeeq]")) {
+    sections.push(RAFEEQ_PERSONALITY_BLOCK);
+  }
+  if (!base.includes("[تحليل الصور والترجمة]")) {
+    sections.push(IMAGE_ANALYSIS_PROTOCOL);
+  }
   sections.push(buildDialectPrompt(options.dialect));
   if (options.userName && options.userName.trim()) {
     sections.push(`اسم المستخدم: ${options.userName.trim()}`);
