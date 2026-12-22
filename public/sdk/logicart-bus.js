@@ -1,6 +1,6 @@
 /*!
- * LogicArt Family Bus SDK v2.0.0
- * Cross-origin Durable Object relay + same-origin offline BroadcastChannel.
+ * LogicArt Family Bus SDK v2.1.0
+ * Cross-origin Durable Object relay + same-origin offline BroadcastChannel + deep-link intents.
  * License: MIT
  * Zero dependencies.
  */
@@ -15,7 +15,6 @@
   var MAX_LRU = 500;
   var MAX_QUEUE = 200;
   var DEFAULT_TTL = 60000;
-  var CONFIRM_TIMEOUT = 60000;
   var POLL_INTERVAL = 2000;
   var RETRY_DELAY_MS = 250;
   var VALID_PRIORITIES = { low: 1, normal: 1, high: 1, critical: 1 };
@@ -43,7 +42,7 @@
   var sameOriginApps = new Set(); // apps known to be reachable on same-origin BC
   var handlers = new Map(); // type -> Set<fn>
   var pendingRequests = new Map(); // intentId -> { resolve, reject, timer, to }
-  var pendingConfirms = new Map(); // intentId -> { envelope, timer, source, dispatched }
+  var pendingConfirms = new Map(); // intentId -> { envelope, source, dispatched }
   var registry = Object.create(null); // appId -> { app, name, capabilities, listensTo, lastSeen, origin }
 
   function debugLog() {
@@ -470,15 +469,9 @@
     }
 
     if (env.requiresConfirm && env.type !== "confirm.request") {
-      var timer = setTimeout(function () {
-        if (!pendingConfirms.has(env.id)) return;
-        pendingConfirms.delete(env.id);
-        sendError(env.from, env.id, "CONFIRM_TIMEOUT", "Confirmation timed out after 60s");
-      }, CONFIRM_TIMEOUT);
-      if (timer && timer.unref) timer.unref();
-
+      // Do NOT auto-expire confirmation wait; receiving app UI controls confirm/decline.
       var hasConfirmListener = Boolean(handlers.has("confirm.request") && handlers.get("confirm.request").size > 0);
-      var confirmEntry = { envelope: env, timer: timer, source: source, dispatched: false };
+      var confirmEntry = { envelope: env, source: source, dispatched: false };
       pendingConfirms.set(env.id, confirmEntry);
 
       emit({
@@ -503,7 +496,7 @@
         priority: env.priority,
         requiresConfirm: false,
         ts: Date.now(),
-        ttl: CONFIRM_TIMEOUT,
+        ttl: DEFAULT_TTL,
         offlineCapable: false,
         payload: {
           intentId: env.id,
@@ -522,6 +515,96 @@
     }
 
     dispatchLocal(env);
+  }
+
+  function fetchIntent(intentId) {
+    var id = String(intentId || "").trim();
+    if (!id || typeof root.fetch !== "function") {
+      return Promise.resolve(null);
+    }
+    var url = GATEWAY + "/bus/intent?id=" + encodeURIComponent(id);
+    return fetchWithRetry(url, { method: "GET", cache: "no-store" })
+      .then(function (r) {
+        if (!r || !r.ok) return null;
+        return r.json();
+      })
+      .then(function (data) {
+        if (!data || typeof data !== "object") {
+          debugLog("fetchIntent miss", id);
+          return null;
+        }
+        var found = data.intent && typeof data.intent === "object" ? data.intent : data;
+        if (!found || (!found.id && !found.type && !found.payload)) {
+          debugLog("fetchIntent empty", id);
+          return null;
+        }
+        debugLog("fetchIntent hit", id, found.type || "unknown");
+        return found;
+      })
+      .catch(function (err) {
+        debugLog("fetchIntent failed", id, err && err.message ? err.message : err);
+        return null;
+      });
+  }
+
+  function readDeepLinkParams() {
+    try {
+      var search = root.location && typeof root.location.search === "string" ? root.location.search : "";
+      if (!search || search.indexOf("intent=") === -1) return null;
+      if (typeof root.URLSearchParams === "function") {
+        var params = new root.URLSearchParams(search);
+        var intentId = String(params.get("intent") || "").trim();
+        if (!intentId) return null;
+        var from = String(params.get("from") || "").trim();
+        return { intentId: intentId, from: from };
+      }
+      var match = search.match(/[?&]intent=([^&#]+)/);
+      if (!match) return null;
+      var fromMatch = search.match(/[?&]from=([^&#]+)/);
+      return {
+        intentId: decodeURIComponent(match[1].replace(/\+/g, " ")),
+        from: fromMatch ? decodeURIComponent(fromMatch[1].replace(/\+/g, " ")) : "",
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function handleDeepLinkIntent(deepLink) {
+    if (!deepLink || !deepLink.intentId) return Promise.resolve(null);
+    return fetchIntent(deepLink.intentId).then(function (raw) {
+      if (!raw) return null;
+      var env = normalizeEnvelope(
+        Object.assign({}, raw, {
+          id: raw.id || deepLink.intentId,
+          from: raw.from || deepLink.from || "unknown",
+          to: raw.to || manifest.app,
+          type: raw.type || "cleanup.request",
+        })
+      );
+
+      // Record as seen to prevent duplicate poll re-delivery, but ALWAYS dispatch
+      // locally for explicit deep-link launches even if already delivered/polled.
+      markSeen(env.id);
+
+      if (env.requiresConfirm && env.type !== "confirm.request") {
+        var confirmEntry = { envelope: env, source: "deeplink", dispatched: true };
+        pendingConfirms.set(env.id, confirmEntry);
+      }
+
+      dispatchLocal(env);
+      if (env.type !== "cleanup.request") {
+        var cleanupListeners = handlers.get("cleanup.request");
+        if (cleanupListeners) {
+          cleanupListeners.forEach(function (fn) {
+            try {
+              fn(env.payload, env);
+            } catch (_) {}
+          });
+        }
+      }
+      return env;
+    });
   }
 
   function deliver(env, forceRelay) {
@@ -739,7 +822,7 @@
 
     if (entry) {
       pendingConfirms.delete(intentId);
-      clearTimeout(entry.timer);
+      if (entry.timer) clearTimeout(entry.timer);
     }
 
     debugLog("confirm sent", intentId, ok, "->", targetSource);
@@ -909,6 +992,10 @@
       } catch (_) {}
     }
     flushQueue();
+    var deepLink = readDeepLinkParams();
+    if (deepLink) {
+      handleDeepLinkIntent(deepLink);
+    }
     pollRemote();
     startPolling();
     return bus;
@@ -923,6 +1010,7 @@
     request: request,
     respond: respond,
     confirm: confirm,
+    fetchIntent: fetchIntent,
     capabilities: capabilities,
     status: status,
     debug: debug,

@@ -1,4 +1,4 @@
-# LogicArt Family Bus — Standard Intents & Envelope Schema (v2.0.0)
+# LogicArt Family Bus — Standard Intents & Envelope Schema (v2.1.0)
 
 CDN URL:
 
@@ -19,6 +19,7 @@ https://eco-gateway.logicart.workers.dev
      - `POST /bus/announce` — registers `{ app, name, capabilities, listensTo, origin, ts }` on `bus.init(manifest)` and `bus.announce()`.
      - `POST /bus/relay` — delivers cross-origin, unknown-target, and broadcast (`"*"`) envelopes.
      - `GET /bus/poll?app=<id>&since=<lastTs>&_t=<random>` — polls every **2000ms**; pauses when `document.hidden` is `true`, polls immediately and resets the interval when visible again.
+     - `GET /bus/intent?id=<intentId>` — fetches a single intent directly (used by deep-link launches and `bus.fetchIntent(intentId)`).
      - `POST /bus/confirm` — records `{ intentId, confirmed, from, to, ts }` for confirmation handshakes.
    - `lastTs` is cached in memory and `sessionStorage` (`logicart_bus_last_ts_v1:<app>`) so page refreshes do not miss recent intents.
    - All fetches retry once on HTTP `5xx` or network error. Service workers **never** cache `/bus/*`.
@@ -106,7 +107,38 @@ Step-by-step:
    - Relay (and local) event `bus.confirm` sent to the source app (`bari`) with `{ intentId, replyTo: intentId, confirmed, from: appId }`.
 4. **Bari** receives `bus.confirm` via `bus.on("bus.confirm", ...)` (or resolves/rejects `bus.request()`).
 5. When `confirmed === true`, **Lamsa** runs the cleanup and emits `cleanup.done` back to `"bari"` with `{ freedMB, paths }`.
-6. If `confirmed === false`, **Lamsa** skips cleanup; **Bari** receives `bus.confirm` with `confirmed: false` (and `bus.request()` rejects with `code: "denied"`). If no decision arrives within 60s, a `bus.error` (`CONFIRM_TIMEOUT`) is sent.
+6. If `confirmed === false`, **Lamsa** skips cleanup; **Bari** receives `bus.confirm` with `confirmed: false` (and `bus.request()` rejects with `code: "denied"`). Confirmation waits **do not auto-expire** in the receiving app—the receiving app's UI controls when the user confirms or declines.
+
+## Deep-Link Flow (`?from=<app>&intent=<id>`)
+
+When a sender opens a target app directly via URL (for example, `bari` launches `https://lamsa.logicart.workers.dev/?from=bari&intent=<id>`):
+
+```text
+bari.logicart.workers.dev              eco-gateway (DO)              lamsa.logicart.workers.dev/?from=bari&intent=<id>
+         |                                     |                                 |
+         |-- POST /bus/relay ----------------->|                                 |
+         |   cleanup.request (id = <id>)       |                                 |
+         |-- opens lamsa/?from=bari&intent=<id> -------------------------------->|
+         |                                     |                                 | [bus.init() parses ?intent=<id>]
+         |                                     |<-- GET /bus/intent?id=<id> -----|
+         |                                     |--- intent object -------------->|
+         |                                     |                                 | [Triggers bus.on("cleanup.request")]
+         |                                     |                                 | (even if already delivered/polled;
+         |                                     |                                 |  no auto-expiry timeout)
+         |                                     |                                 | [User confirms/declines in UI]
+         |                                     |<-- POST /bus/confirm -----------|
+         |                                     |<-- POST /bus/relay -------------|
+         |                                     |    bus.confirm -> bari          |
+         |                                     |<-- POST /bus/relay -------------|
+         |                                     |    cleanup.done -> bari         |
+         |<-- GET /bus/poll?app=bari ----------|                                 |
+         |--- bus.confirm + cleanup.done       |                                 |
+```
+
+1. **Bari** emits `cleanup.request` (obtaining `intentId`) and opens `https://lamsa.logicart.workers.dev/?from=bari&intent=<id>`.
+2. On `bus.init(manifest)`, **Lamsa** detects `?intent=<id>` (and optional `?from=`), immediately calls `bus.fetchIntent(id)` against `GET /bus/intent?id=<id>`, and keeps polling `/bus/poll` every 2000ms for any new intents.
+3. If the intent is found, **Lamsa** dispatches it directly to `bus.on("cleanup.request", ...)` listeners **even if it was already delivered or polled** earlier, storing it in `pendingConfirms` without auto-expiring.
+4. Once the user acts in Lamsa's UI, **Lamsa** calls `bus.confirm(id, true | false)` (POSTs `/bus/confirm` and relays `bus.confirm` back to `bari`) and, if approved, executes cleanup and emits `cleanup.done` to `bari`.
 
 ## PostMessage & Iframe Bridge Notes
 
@@ -123,7 +155,8 @@ Step-by-step:
 - `bus.off(type, handler)` — removes handler.
 - `bus.request(intent, timeoutMs = 10000)` — waits for matching `bus.response`, `bus.ack`, `bus.confirm`, or `bus.error`; rejects with `err.code === "timeout"` on timeout.
 - `bus.respond(intentId, payload, toApp?)` — sends `bus.response` reply.
-- `bus.confirm(intentId, bool)` — sends `POST /bus/confirm` and relays `bus.confirm` back to the source app.
+- `bus.confirm(intentId, bool)` — sends `POST /bus/confirm` and relays `bus.confirm` back to the source app (receiving app confirmation waits do not auto-expire).
+- `bus.fetchIntent(intentId)` — fetches a single intent from `GET /bus/intent?id=<intentId>` and returns the parsed intent object or `null`.
 - `bus.capabilities()` — returns discovered app capability registry.
 - `bus.status()` — returns `{ app, channel, online, lastTs, queueLength, iframeBridge, sameOriginApps }`.
 - `bus.debug(enable?)` — toggles `[LogicArtBus]` `console.debug` logs (when boolean passed) and returns diagnostic snapshot.

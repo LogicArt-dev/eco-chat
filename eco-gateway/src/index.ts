@@ -21,22 +21,38 @@ export interface ChatRequestBody {
   systemPrompt?: string;
 }
 
-export interface KvNamespaceLike {
-  get(key: string): Promise<string | null>;
-  put(
-    key: string,
-    value: string,
-    options?: { expirationTtl?: number },
-  ): Promise<void>;
-  delete?(key: string): Promise<void>;
-  list?(options?: {
-    prefix?: string;
-    cursor?: string;
-  }): Promise<{
-    keys: Array<{ name: string }>;
-    list_complete?: boolean;
-    cursor?: string;
-  }>;
+export interface SqlStorageCursorLike<T = Record<string, unknown>> {
+  toArray(): T[];
+}
+
+export interface SqlStorageLike {
+  exec<T = Record<string, unknown>>(
+    query: string,
+    ...bindings: unknown[]
+  ): SqlStorageCursorLike<T>;
+}
+
+export interface DurableObjectStateLike {
+  storage: {
+    sql: SqlStorageLike;
+  };
+}
+
+export interface DurableObjectIdLike {
+  toString(): string;
+}
+
+export interface DurableObjectStubLike {
+  fetch(request: Request): Promise<Response>;
+}
+
+export interface DurableObjectNamespaceLike {
+  idFromName(name: string): DurableObjectIdLike;
+  get(id: DurableObjectIdLike): DurableObjectStubLike;
+}
+
+interface DurableObject {
+  fetch(request: Request): Response | Promise<Response>;
 }
 
 export interface Env {
@@ -48,7 +64,7 @@ export interface Env {
   COHERE_KEYS?: string;
   OPENROUTER_KEYS?: string;
   DEBUG_TOKEN?: string;
-  BUS_KV?: KvNamespaceLike;
+  BUS_HUB: DurableObjectNamespaceLike;
 }
 
 export interface ExecutionContextLike {
@@ -159,27 +175,48 @@ interface BusAnnouncement {
   lastSeen: number;
 }
 
-interface BusMemoryAnnouncement {
-  entry: BusAnnouncement;
-  expiresAt: number;
-}
-
-interface BusIntent {
+interface BusIntentInput {
   id: string;
   from: string;
   to: string;
   type: string;
   payload: unknown;
   requiresConfirm: boolean;
-  priority: string | number;
+  priority: string;
   ts: number;
   ttl: number;
-  offlineCapable: boolean;
 }
 
-interface StoredBusIntent extends BusIntent {
-  _expiresAt?: number;
-  _deliveredTo?: string[];
+interface BusConfirmInput {
+  intentId: string;
+  confirmed: boolean;
+}
+
+interface BusIntentRow {
+  id: string;
+  to_app: string;
+  from_app: string;
+  type: string;
+  payload: string;
+  requires_confirm: number;
+  priority: string;
+  ts: number;
+  ttl: number;
+  delivered: number;
+}
+
+interface BusRegistryRow {
+  app: string;
+  name: string;
+  capabilities: string;
+  listens_to: string;
+  last_seen: number;
+}
+
+interface BusConfirmationRow {
+  intent_id: string;
+  confirmed: number;
+  ts: number;
 }
 
 const PROVIDER_ORDER: readonly ProviderName[] = [
@@ -265,24 +302,12 @@ const modelCooldowns = new Map<string, number>();
 const ipRateLimits = new Map<string, RateLimitBucket>();
 const appRateLimits = new Map<string, RateLimitBucket>();
 
-// LogicArt Family Bus constants & in-memory fallback stores (used when env.BUS_KV is unbound)
-const BUS_TTL_SEC = 24 * 60 * 60;
-const BUS_TTL_MS = BUS_TTL_SEC * 1000;
+// LogicArt Family Bus constants (state persisted in SQLite Durable Object BusHub)
+const BUS_TTL_MS = 24 * 60 * 60 * 1000;
+const BUS_BROADCAST_TTL_MS = 120 * 1000;
 const BUS_MAX_BODY_BYTES = 10 * 1024;
-const BUS_MAX_QUEUE_SIZE = 100;
-const BUS_MAX_IP_REQUESTS_PER_MIN = 120;
-const BUS_MAX_APP_REQUESTS_PER_MIN = 240;
 const BUS_DEFAULT_POLL_LIMIT = 50;
 const BUS_MAX_POLL_LIMIT = 100;
-const BUS_REG_PREFIX = "bus:reg:";
-const BUS_QUEUE_PREFIX = "bus:queue:";
-const BUS_DEDUPE_PREFIX = "bus:dedupe:";
-
-const busIpRateLimits = new Map<string, RateLimitBucket>();
-const busAppRateLimits = new Map<string, RateLimitBucket>();
-const busRegistry = new Map<string, BusMemoryAnnouncement>();
-const busQueues = new Map<string, StoredBusIntent[]>();
-const busDedupe = new Map<string, number>();
 
 function parseKeys(raw: string | undefined): string[] {
   if (typeof raw !== "string" || raw.length === 0) return [];
@@ -1423,19 +1448,6 @@ async function runWithRotation(
   };
 }
 
-function getBusKv(env: Env): KvNamespaceLike | null {
-  const kv = env?.BUS_KV;
-  if (
-    kv &&
-    typeof kv === "object" &&
-    typeof kv.get === "function" &&
-    typeof kv.put === "function"
-  ) {
-    return kv;
-  }
-  return null;
-}
-
 function normalizeStringArray(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   const out: string[] = [];
@@ -1450,176 +1462,12 @@ function normalizeStringArray(value: unknown): string[] {
   return out;
 }
 
-function pruneBusMemoryMaps(nowMs: number): void {
-  for (const [app, record] of busRegistry) {
-    if (!record || nowMs >= record.expiresAt) {
-      busRegistry.delete(app);
-    }
+function safeJsonParse(raw: string, fallback: unknown): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
   }
-  if (busDedupe.size > 4096) {
-    for (const [id, expiresAt] of busDedupe) {
-      if (nowMs >= expiresAt) {
-        busDedupe.delete(id);
-      }
-    }
-  }
-}
-
-async function busPutAnnouncement(
-  kv: KvNamespaceLike | null,
-  entry: BusAnnouncement,
-  nowMs: number,
-): Promise<void> {
-  if (kv) {
-    await kv.put(`${BUS_REG_PREFIX}${entry.app}`, JSON.stringify(entry), {
-      expirationTtl: BUS_TTL_SEC,
-    });
-    return;
-  }
-  pruneBusMemoryMaps(nowMs);
-  busRegistry.set(entry.app, { entry, expiresAt: nowMs + BUS_TTL_MS });
-}
-
-async function busListAnnouncements(
-  kv: KvNamespaceLike | null,
-  nowMs: number,
-): Promise<BusAnnouncement[]> {
-  if (kv && typeof kv.list === "function") {
-    const entries: BusAnnouncement[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = await kv.list(
-        cursor ? { prefix: BUS_REG_PREFIX, cursor } : { prefix: BUS_REG_PREFIX },
-      );
-      const keys = Array.isArray(page?.keys) ? page.keys : [];
-      for (const meta of keys) {
-        if (!meta || typeof meta.name !== "string") continue;
-        const raw = await kv.get(meta.name);
-        if (!raw) continue;
-        try {
-          const parsed = JSON.parse(raw) as BusAnnouncement;
-          if (parsed && typeof parsed.app === "string") {
-            entries.push(parsed);
-          }
-        } catch {
-          // Ignore corrupted registry entries.
-        }
-      }
-      cursor = page && !page.list_complete ? page.cursor : undefined;
-    } while (cursor);
-    return entries.sort((a, b) => (b.lastSeen || 0) - (a.lastSeen || 0));
-  }
-  pruneBusMemoryMaps(nowMs);
-  return Array.from(busRegistry.values())
-    .map((record) => record.entry)
-    .sort((a, b) => (b.lastSeen || 0) - (a.lastSeen || 0));
-}
-
-async function busHasDedupe(
-  kv: KvNamespaceLike | null,
-  id: string,
-  nowMs: number,
-): Promise<boolean> {
-  if (kv) {
-    const existing = await kv.get(`${BUS_DEDUPE_PREFIX}${id}`);
-    return existing !== null && existing !== undefined;
-  }
-  const expiresAt = busDedupe.get(id);
-  if (expiresAt === undefined) return false;
-  if (nowMs >= expiresAt) {
-    busDedupe.delete(id);
-    return false;
-  }
-  return true;
-}
-
-async function busSetDedupe(
-  kv: KvNamespaceLike | null,
-  id: string,
-  nowMs: number,
-): Promise<void> {
-  if (kv) {
-    await kv.put(`${BUS_DEDUPE_PREFIX}${id}`, "1", {
-      expirationTtl: BUS_TTL_SEC,
-    });
-    return;
-  }
-  pruneBusMemoryMaps(nowMs);
-  busDedupe.set(id, nowMs + BUS_TTL_MS);
-}
-
-async function busReadQueue(
-  kv: KvNamespaceLike | null,
-  target: string,
-  nowMs: number,
-): Promise<StoredBusIntent[]> {
-  let items: StoredBusIntent[] = [];
-  if (kv) {
-    const raw = await kv.get(`${BUS_QUEUE_PREFIX}${target}`);
-    if (raw) {
-      try {
-        const parsed = JSON.parse(raw) as unknown;
-        if (Array.isArray(parsed)) items = parsed as StoredBusIntent[];
-      } catch {
-        items = [];
-      }
-    }
-  } else {
-    const existing = busQueues.get(target);
-    if (Array.isArray(existing)) items = existing;
-  }
-  return items.filter(
-    (item) => item && typeof item === "object" && (!item._expiresAt || nowMs < item._expiresAt),
-  );
-}
-
-async function busWriteQueue(
-  kv: KvNamespaceLike | null,
-  target: string,
-  items: StoredBusIntent[],
-): Promise<void> {
-  const trimmed = items.slice(-BUS_MAX_QUEUE_SIZE);
-  if (kv) {
-    if (trimmed.length === 0 && typeof kv.delete === "function") {
-      await kv.delete(`${BUS_QUEUE_PREFIX}${target}`);
-    } else {
-      await kv.put(`${BUS_QUEUE_PREFIX}${target}`, JSON.stringify(trimmed), {
-        expirationTtl: BUS_TTL_SEC,
-      });
-    }
-    return;
-  }
-  if (trimmed.length === 0) {
-    busQueues.delete(target);
-  } else {
-    busQueues.set(target, trimmed);
-  }
-}
-
-async function busEnqueue(
-  kv: KvNamespaceLike | null,
-  target: string,
-  storedItem: StoredBusIntent,
-  nowMs: number,
-): Promise<void> {
-  const queue = await busReadQueue(kv, target, nowMs);
-  queue.push(storedItem);
-  await busWriteQueue(kv, target, queue);
-}
-
-function stripInternalBusFields(item: StoredBusIntent): BusIntent {
-  return {
-    id: item.id,
-    from: item.from,
-    to: item.to,
-    type: item.type,
-    payload: item.payload,
-    requiresConfirm: item.requiresConfirm,
-    priority: item.priority,
-    ts: item.ts,
-    ttl: item.ttl,
-    offlineCapable: item.offlineCapable,
-  };
 }
 
 function validateBusAnnounce(
@@ -1641,7 +1489,6 @@ function validateBusAnnounce(
   if (app.length > 128 || name.length > 128) {
     return { ok: false, error: "app and name must be 128 characters or fewer" };
   }
-  const ts = typeof record.ts === "number" && Number.isFinite(record.ts) ? record.ts : nowMs;
   return {
     ok: true,
     data: {
@@ -1649,7 +1496,7 @@ function validateBusAnnounce(
       name,
       capabilities: normalizeStringArray(record.capabilities),
       listensTo: normalizeStringArray(record.listensTo),
-      lastSeen: ts > 0 ? Math.max(ts, nowMs) : nowMs,
+      lastSeen: nowMs,
     },
   };
 }
@@ -1657,7 +1504,7 @@ function validateBusAnnounce(
 function validateBusIntent(
   payload: unknown,
   nowMs: number,
-): { ok: true; data: BusIntent } | { ok: false; error: string } {
+): { ok: true; data: BusIntentInput } | { ok: false; error: string } {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return { ok: false, error: "Request body must be a JSON object" };
   }
@@ -1673,15 +1520,21 @@ function validateBusIntent(
   const from = (record.from as string).trim();
   const to = (record.to as string).trim();
   const type = (record.type as string).trim();
-  const ts = typeof record.ts === "number" && Number.isFinite(record.ts) ? record.ts : nowMs;
+  const ts =
+    typeof record.ts === "number" && Number.isFinite(record.ts) && record.ts > 0
+      ? Math.floor(record.ts)
+      : nowMs;
+  const defaultTtl = to === "*" ? BUS_BROADCAST_TTL_MS : BUS_TTL_MS;
   const ttl =
     typeof record.ttl === "number" && Number.isFinite(record.ttl) && record.ttl > 0
-      ? record.ttl
-      : BUS_TTL_SEC;
+      ? Math.floor(record.ttl)
+      : defaultTtl;
   const priority =
-    typeof record.priority === "string" || typeof record.priority === "number"
-      ? record.priority
-      : "normal";
+    typeof record.priority === "string" && record.priority.trim().length > 0
+      ? record.priority.trim()
+      : typeof record.priority === "number" && Number.isFinite(record.priority)
+        ? String(record.priority)
+        : "normal";
 
   return {
     ok: true,
@@ -1695,191 +1548,389 @@ function validateBusIntent(
       priority,
       ts,
       ttl,
-      offlineCapable: Boolean(record.offlineCapable),
     },
   };
 }
 
-async function handleBusRequest(
-  request: Request,
-  env: Env,
-  url: URL,
-  path: string,
-  method: string,
-): Promise<Response> {
-  const nowMs = Date.now();
-  const clientIp = request.headers.get("cf-connecting-ip")?.trim() || "unknown";
-  if (!checkRateLimit(busIpRateLimits, clientIp, BUS_MAX_IP_REQUESTS_PER_MIN, nowMs)) {
-    return jsonResponse({ error: "Rate limit exceeded for IP" }, 429);
+function validateBusConfirm(
+  payload: unknown,
+): { ok: true; data: BusConfirmInput } | { ok: false; error: string } {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return { ok: false, error: "Request body must be a JSON object" };
+  }
+  const record = payload as Record<string, unknown>;
+  if (typeof record.intentId !== "string" || record.intentId.trim().length === 0) {
+    return { ok: false, error: "intentId must be a non-empty string" };
+  }
+  if (typeof record.confirmed !== "boolean") {
+    return { ok: false, error: "confirmed must be a boolean" };
+  }
+  return {
+    ok: true,
+    data: {
+      intentId: record.intentId.trim(),
+      confirmed: record.confirmed,
+    },
+  };
+}
+
+export class BusHub implements DurableObject {
+  private readonly sql: SqlStorageLike;
+
+  constructor(state: DurableObjectStateLike, env: Env) {
+    void env;
+    this.sql = state.storage.sql;
+    this.ensureTables();
   }
 
-  const kv = getBusKv(env);
-
-  if (path === "/bus/announce" && method === "POST") {
-    const bodyResult = await readTextWithByteLimit(request, BUS_MAX_BODY_BYTES);
-    if (!bodyResult.ok) {
-      return jsonResponse(
-        {
-          error:
-            bodyResult.status === 413
-              ? "Request body exceeds 10KB limit"
-              : bodyResult.error,
-        },
-        bodyResult.status,
-      );
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(bodyResult.text);
-    } catch {
-      return jsonResponse({ error: "Invalid JSON body" }, 400);
-    }
-    const validation = validateBusAnnounce(parsed, nowMs);
-    if (!validation.ok) {
-      return jsonResponse({ error: validation.error }, 400);
-    }
-    if (
-      !checkRateLimit(
-        busAppRateLimits,
-        validation.data.app,
-        BUS_MAX_APP_REQUESTS_PER_MIN,
-        nowMs,
+  private ensureTables(): void {
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS intents (
+        id TEXT PRIMARY KEY,
+        to_app TEXT,
+        from_app TEXT,
+        type TEXT,
+        payload TEXT,
+        requires_confirm INTEGER,
+        priority TEXT,
+        ts INTEGER,
+        ttl INTEGER,
+        delivered INTEGER DEFAULT 0
       )
-    ) {
-      return jsonResponse({ error: "Rate limit exceeded for app" }, 429);
-    }
-    await busPutAnnouncement(kv, validation.data, nowMs);
-    return jsonResponse({ status: "ok" }, 200);
+    `);
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS registry (
+        app TEXT PRIMARY KEY,
+        name TEXT,
+        capabilities TEXT,
+        listens_to TEXT,
+        last_seen INTEGER
+      )
+    `);
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS confirmations (
+        intent_id TEXT PRIMARY KEY,
+        confirmed INTEGER,
+        ts INTEGER
+      )
+    `);
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS intent_deliveries (
+        intent_id TEXT NOT NULL,
+        app TEXT NOT NULL,
+        PRIMARY KEY (intent_id, app)
+      )
+    `);
   }
 
-  if (path === "/bus/registry" && method === "GET") {
-    const apps = await busListAnnouncements(kv, nowMs);
-    return jsonResponse({ status: "ok", apps }, 200);
+  private pruneExpired(nowMs: number): void {
+    this.sql.exec(
+      `DELETE FROM intent_deliveries
+       WHERE intent_id IN (SELECT id FROM intents WHERE (ts + ttl) <= ?)`,
+      nowMs,
+    );
+    this.sql.exec(`DELETE FROM intents WHERE (ts + ttl) <= ?`, nowMs);
   }
 
-  if (path === "/bus/relay" && method === "POST") {
-    const bodyResult = await readTextWithByteLimit(request, BUS_MAX_BODY_BYTES);
-    if (!bodyResult.ok) {
-      return jsonResponse(
-        {
-          error:
-            bodyResult.status === 413
-              ? "Request body exceeds 10KB limit"
-              : bodyResult.error,
-        },
-        bodyResult.status,
-      );
-    }
-    let parsed: unknown;
+  async fetch(request: Request): Promise<Response> {
     try {
-      parsed = JSON.parse(bodyResult.text);
-    } catch {
-      return jsonResponse({ error: "Invalid JSON body" }, 400);
-    }
-    const validation = validateBusIntent(parsed, nowMs);
-    if (!validation.ok) {
-      return jsonResponse({ error: validation.error }, 400);
-    }
-    const intent = validation.data;
-    if (!checkRateLimit(busAppRateLimits, intent.from, BUS_MAX_APP_REQUESTS_PER_MIN, nowMs)) {
-      return jsonResponse({ error: "Rate limit exceeded for from app" }, 429);
-    }
+      this.ensureTables();
+      const url = new URL(request.url);
+      const path = url.pathname;
+      const method = request.method.toUpperCase();
+      const nowMs = Date.now();
 
-    if (await busHasDedupe(kv, intent.id, nowMs)) {
-      return jsonResponse({ status: "delivered", intentId: intent.id }, 200);
-    }
-    await busSetDedupe(kv, intent.id, nowMs);
+      if (method === "OPTIONS") {
+        return preflightResponse();
+      }
 
-    const stored: StoredBusIntent = { ...intent, _expiresAt: nowMs + BUS_TTL_MS };
-
-    if (intent.to === "*") {
-      const registered = await busListAnnouncements(kv, nowMs);
-      for (const appEntry of registered) {
-        if (appEntry.app !== intent.from) {
-          await busEnqueue(kv, appEntry.app, stored, nowMs);
+      if (path === "/bus/relay" && method === "POST") {
+        const bodyResult = await readTextWithByteLimit(request, BUS_MAX_BODY_BYTES);
+        if (!bodyResult.ok) {
+          return jsonResponse(
+            {
+              error:
+                bodyResult.status === 413
+                  ? "Request body exceeds 10KB limit"
+                  : bodyResult.error,
+            },
+            bodyResult.status,
+          );
         }
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(bodyResult.text);
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body" }, 400);
+        }
+        const validation = validateBusIntent(parsed, nowMs);
+        if (!validation.ok) {
+          return jsonResponse({ error: validation.error }, 400);
+        }
+        const intent = validation.data;
+        this.pruneExpired(nowMs);
+        this.sql.exec(
+          `INSERT OR IGNORE INTO intents
+             (id, to_app, from_app, type, payload, requires_confirm, priority, ts, ttl, delivered)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+          intent.id,
+          intent.to,
+          intent.from,
+          intent.type,
+          JSON.stringify(intent.payload),
+          intent.requiresConfirm ? 1 : 0,
+          intent.priority,
+          intent.ts,
+          intent.ttl,
+        );
+        return jsonResponse({ status: "queued", intentId: intent.id }, 200);
       }
-      await busEnqueue(kv, "*", { ...stored, _deliveredTo: [] }, nowMs);
-      return jsonResponse({ status: "queued", intentId: intent.id }, 200);
-    }
 
-    await busEnqueue(kv, intent.to, stored, nowMs);
-    return jsonResponse({ status: "queued", intentId: intent.id }, 200);
+      if (path === "/bus/poll" && method === "GET") {
+        const app = (url.searchParams.get("app") ?? "").trim();
+        if (app.length === 0) {
+          return jsonResponse({ error: "app query parameter is required" }, 400);
+        }
+        const rawSince = url.searchParams.get("since");
+        const since =
+          rawSince !== null && Number.isFinite(Number(rawSince)) ? Number(rawSince) : 0;
+        const rawLimit = url.searchParams.get("limit");
+        let limit =
+          rawLimit !== null && Number.isFinite(Number(rawLimit))
+            ? Math.floor(Number(rawLimit))
+            : BUS_DEFAULT_POLL_LIMIT;
+        if (limit < 1) limit = 1;
+        if (limit > BUS_MAX_POLL_LIMIT) limit = BUS_MAX_POLL_LIMIT;
+
+        this.pruneExpired(nowMs);
+        const rows = this.sql
+          .exec<BusIntentRow>(
+            `SELECT id, to_app, from_app, type, payload, requires_confirm, priority, ts, ttl, delivered
+             FROM intents
+             WHERE (to_app = ? OR (to_app = '*' AND from_app != ?))
+               AND ts > ?
+               AND delivered = 0
+               AND (ts + ttl) > ?
+               AND NOT EXISTS (
+                 SELECT 1 FROM intent_deliveries d
+                 WHERE d.intent_id = intents.id AND d.app = ?
+               )
+             ORDER BY ts ASC
+             LIMIT ?`,
+            app,
+            app,
+            since,
+            nowMs,
+            app,
+            limit,
+          )
+          .toArray();
+
+        const intents = rows.map((row) => {
+          if (row.to_app === app) {
+            this.sql.exec(`UPDATE intents SET delivered = 1 WHERE id = ?`, row.id);
+          } else if (row.to_app === "*") {
+            this.sql.exec(
+              `INSERT OR IGNORE INTO intent_deliveries (intent_id, app) VALUES (?, ?)`,
+              row.id,
+              app,
+            );
+          }
+          return {
+            id: row.id,
+            from: row.from_app,
+            to: row.to_app,
+            type: row.type,
+            payload: safeJsonParse(row.payload, {}),
+            requiresConfirm: Boolean(row.requires_confirm),
+            priority: row.priority,
+            ts: Number(row.ts),
+            ttl: Number(row.ttl),
+          };
+        });
+
+        return jsonResponse({ app, intents, ts: nowMs }, 200);
+      }
+
+      if (path === "/bus/intent" && method === "GET") {
+        const intentId = (url.searchParams.get("id") ?? "").trim();
+        if (intentId.length === 0) {
+          return jsonResponse({ error: "id query parameter is required" }, 400);
+        }
+        this.pruneExpired(nowMs);
+        const rows = this.sql
+          .exec<BusIntentRow>(
+            `SELECT id, to_app, from_app, type, payload, requires_confirm, priority, ts, ttl, delivered
+             FROM intents
+             WHERE id = ? AND (ts + ttl) > ?
+             LIMIT 1`,
+            intentId,
+            nowMs,
+          )
+          .toArray();
+        if (rows.length === 0) {
+          return jsonResponse({ intent: null }, 200);
+        }
+        const row = rows[0];
+        const confRows = this.sql
+          .exec<{ confirmed: number }>(
+            `SELECT confirmed FROM confirmations WHERE intent_id = ? LIMIT 1`,
+            intentId,
+          )
+          .toArray();
+        const confirmation: 0 | 1 | null =
+          confRows.length === 0 ? null : confRows[0].confirmed ? 1 : 0;
+        return jsonResponse(
+          {
+            intent: {
+              id: row.id,
+              from: row.from_app,
+              to: row.to_app,
+              type: row.type,
+              payload: safeJsonParse(row.payload, {}),
+              requiresConfirm: Boolean(row.requires_confirm),
+              priority: row.priority,
+              ts: Number(row.ts),
+              ttl: Number(row.ttl),
+            },
+            confirmation,
+          },
+          200,
+        );
+      }
+
+      if (path === "/bus/confirm" && method === "POST") {
+        const bodyResult = await readTextWithByteLimit(request, BUS_MAX_BODY_BYTES);
+        if (!bodyResult.ok) {
+          return jsonResponse(
+            {
+              error:
+                bodyResult.status === 413
+                  ? "Request body exceeds 10KB limit"
+                  : bodyResult.error,
+            },
+            bodyResult.status,
+          );
+        }
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(bodyResult.text);
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body" }, 400);
+        }
+        const validation = validateBusConfirm(parsed);
+        if (!validation.ok) {
+          return jsonResponse({ error: validation.error }, 400);
+        }
+        const { intentId, confirmed } = validation.data;
+        this.sql.exec(
+          `INSERT INTO confirmations (intent_id, confirmed, ts)
+           VALUES (?, ?, ?)
+           ON CONFLICT(intent_id) DO UPDATE SET
+             confirmed = excluded.confirmed,
+             ts = excluded.ts`,
+          intentId,
+          confirmed ? 1 : 0,
+          nowMs,
+        );
+        this.sql.exec(
+          `UPDATE intents SET delivered = 1 WHERE id = ? AND to_app != '*'`,
+          intentId,
+        );
+        return jsonResponse({ ok: true, intentId, confirmed }, 200);
+      }
+
+      if (path === "/bus/confirmations" && method === "GET") {
+        const rawSince = url.searchParams.get("since");
+        const since =
+          rawSince !== null && Number.isFinite(Number(rawSince)) ? Number(rawSince) : 0;
+        const rows = this.sql
+          .exec<BusConfirmationRow>(
+            `SELECT intent_id, confirmed, ts
+             FROM confirmations
+             WHERE ts > ?
+             ORDER BY ts ASC
+             LIMIT ?`,
+            since,
+            BUS_MAX_POLL_LIMIT,
+          )
+          .toArray();
+        const confirmations = rows.map((row) => ({
+          intentId: row.intent_id,
+          confirmed: Boolean(row.confirmed),
+          ts: Number(row.ts),
+        }));
+        return jsonResponse({ confirmations, ts: nowMs }, 200);
+      }
+
+      if (path === "/bus/announce" && method === "POST") {
+        const bodyResult = await readTextWithByteLimit(request, BUS_MAX_BODY_BYTES);
+        if (!bodyResult.ok) {
+          return jsonResponse(
+            {
+              error:
+                bodyResult.status === 413
+                  ? "Request body exceeds 10KB limit"
+                  : bodyResult.error,
+            },
+            bodyResult.status,
+          );
+        }
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(bodyResult.text);
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body" }, 400);
+        }
+        const validation = validateBusAnnounce(parsed, nowMs);
+        if (!validation.ok) {
+          return jsonResponse({ error: validation.error }, 400);
+        }
+        const entry = validation.data;
+        this.sql.exec(
+          `INSERT INTO registry (app, name, capabilities, listens_to, last_seen)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(app) DO UPDATE SET
+             name = excluded.name,
+             capabilities = excluded.capabilities,
+             listens_to = excluded.listens_to,
+             last_seen = excluded.last_seen`,
+          entry.app,
+          entry.name,
+          JSON.stringify(entry.capabilities),
+          JSON.stringify(entry.listensTo),
+          entry.lastSeen,
+        );
+        return jsonResponse({ status: "ok" }, 200);
+      }
+
+      if (path === "/bus/registry" && method === "GET") {
+        const cutoff = nowMs - BUS_TTL_MS;
+        this.sql.exec(`DELETE FROM registry WHERE last_seen <= ?`, cutoff);
+        const rows = this.sql
+          .exec<BusRegistryRow>(
+            `SELECT app, name, capabilities, listens_to, last_seen
+             FROM registry
+             WHERE last_seen > ?
+             ORDER BY last_seen DESC`,
+            cutoff,
+          )
+          .toArray();
+        const apps: BusAnnouncement[] = rows.map((row) => ({
+          app: row.app,
+          name: row.name,
+          capabilities: normalizeStringArray(safeJsonParse(row.capabilities, [])),
+          listensTo: normalizeStringArray(safeJsonParse(row.listens_to, [])),
+          lastSeen: Number(row.last_seen),
+        }));
+        return jsonResponse({ status: "ok", apps }, 200);
+      }
+
+      return jsonResponse({ error: "Not found" }, 404);
+    } catch (err) {
+      return jsonResponse({ error: truncateAndRedact(err) || "BusHub error" }, 500);
+    }
   }
-
-  if (path === "/bus/poll" && method === "GET") {
-    const app = (url.searchParams.get("app") ?? "").trim();
-    if (app.length === 0) {
-      return jsonResponse({ error: "app query parameter is required" }, 400);
-    }
-    const rawSince = url.searchParams.get("since");
-    const since = rawSince !== null && Number.isFinite(Number(rawSince)) ? Number(rawSince) : 0;
-    const rawLimit = url.searchParams.get("limit");
-    let limit =
-      rawLimit !== null && Number.isFinite(Number(rawLimit))
-        ? Math.floor(Number(rawLimit))
-        : BUS_DEFAULT_POLL_LIMIT;
-    if (limit < 1) limit = 1;
-    if (limit > BUS_MAX_POLL_LIMIT) limit = BUS_MAX_POLL_LIMIT;
-
-    const directQueue = await busReadQueue(kv, app, nowMs);
-    const directMatched: StoredBusIntent[] = [];
-    const directRemaining: StoredBusIntent[] = [];
-    const deliveredIds = new Set<string>();
-
-    for (const item of directQueue) {
-      if (item.ts > since && directMatched.length < limit) {
-        directMatched.push(item);
-        deliveredIds.add(item.id);
-      } else {
-        directRemaining.push(item);
-      }
-    }
-
-    if (directMatched.length > 0 || directRemaining.length !== directQueue.length) {
-      await busWriteQueue(kv, app, directRemaining);
-    }
-
-    const broadcastQueue = await busReadQueue(kv, "*", nowMs);
-    const broadcastMatched: StoredBusIntent[] = [];
-    let broadcastDirty = false;
-    const updatedBroadcast: StoredBusIntent[] = [];
-
-    for (const item of broadcastQueue) {
-      const seenBy = Array.isArray(item._deliveredTo) ? item._deliveredTo : [];
-      if (deliveredIds.has(item.id) && !seenBy.includes(app)) {
-        updatedBroadcast.push({ ...item, _deliveredTo: [...seenBy, app] });
-        broadcastDirty = true;
-        continue;
-      }
-      const alreadyDeliveredHere = deliveredIds.has(item.id) || seenBy.includes(app);
-      if (
-        item.from !== app &&
-        !alreadyDeliveredHere &&
-        item.ts > since &&
-        directMatched.length + broadcastMatched.length < limit
-      ) {
-        broadcastMatched.push(item);
-        deliveredIds.add(item.id);
-        updatedBroadcast.push({ ...item, _deliveredTo: [...seenBy, app] });
-        broadcastDirty = true;
-      } else {
-        updatedBroadcast.push(item);
-      }
-    }
-
-    if (broadcastDirty) {
-      await busWriteQueue(kv, "*", updatedBroadcast);
-    }
-
-    const intents = [...directMatched, ...broadcastMatched]
-      .sort((a, b) => a.ts - b.ts)
-      .map(stripInternalBusFields);
-
-    return jsonResponse({ app, intents, ts: nowMs }, 200);
-  }
-
-  return jsonResponse({ error: "Not found" }, 404);
 }
 
 export default {
@@ -1894,7 +1945,9 @@ export default {
     }
 
     if (path.startsWith("/bus/")) {
-      return handleBusRequest(request, env, url, path, method);
+      const id = env.BUS_HUB.idFromName("global");
+      const stub = env.BUS_HUB.get(id);
+      return stub.fetch(request);
     }
 
     const clientIp = request.headers.get("cf-connecting-ip")?.trim() || "unknown";
