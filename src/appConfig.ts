@@ -1,3 +1,6 @@
+export type AppVisibility = "public" | "private";
+export type AppStatus = "live" | "planned" | "merged";
+
 export type AppConfig = {
   id?: string;
   name: string;
@@ -5,6 +8,13 @@ export type AppConfig = {
   nameEn?: string;
   category?: string;
   safeMode?: string;
+  visibility?: AppVisibility;
+  personal?: boolean;
+  status?: AppStatus;
+  built?: boolean;
+  url?: string | null;
+  mergedInto?: string;
+  disabled?: boolean;
   welcome: string;
   systemPrompt: string;
   accent?: string;
@@ -160,6 +170,30 @@ function normalizeAppEntry(raw: unknown, existing?: AppConfig, id?: string): App
     typeof r.category === "string" && r.category.trim() ? r.category.trim() : existing?.category;
   const safeMode =
     typeof r.safeMode === "string" && r.safeMode.trim() ? r.safeMode.trim() : existing?.safeMode;
+  const visibility: AppVisibility | undefined =
+    r.visibility === "private" || r.visibility === "public"
+      ? r.visibility
+      : existing?.visibility;
+  const personal =
+    typeof r.personal === "boolean" ? r.personal : existing?.personal;
+  const status: AppStatus | undefined =
+    r.status === "live" || r.status === "planned" || r.status === "merged"
+      ? r.status
+      : existing?.status;
+  const built =
+    typeof r.built === "boolean" ? r.built : existing?.built;
+  const url =
+    typeof r.url === "string"
+      ? r.url.trim() || null
+      : r.url === null
+        ? null
+        : existing?.url;
+  const mergedInto =
+    typeof r.mergedInto === "string" && r.mergedInto.trim()
+      ? r.mergedInto.trim()
+      : existing?.mergedInto;
+  const disabled =
+    typeof r.disabled === "boolean" ? r.disabled : existing?.disabled;
   const accent =
     typeof r.accent === "string" && r.accent.trim() ? r.accent.trim() : existing?.accent;
   const suggestions = Array.isArray(r.suggestions)
@@ -175,6 +209,13 @@ function normalizeAppEntry(raw: unknown, existing?: AppConfig, id?: string): App
     ...(nameEn ? { nameEn } : {}),
     ...(category ? { category } : {}),
     ...(safeMode ? { safeMode } : {}),
+    ...(visibility ? { visibility } : {}),
+    ...(typeof personal === "boolean" ? { personal } : {}),
+    ...(status ? { status } : {}),
+    ...(typeof built === "boolean" ? { built } : {}),
+    ...(url !== undefined ? { url } : {}),
+    ...(mergedInto ? { mergedInto } : {}),
+    ...(typeof disabled === "boolean" ? { disabled } : {}),
     welcome,
     systemPrompt,
     ...(accent ? { accent } : {}),
@@ -194,40 +235,54 @@ function unwrapAppsContainer(raw: unknown): unknown {
 
 /**
  * Safely merges a parsed /apps.json payload (versioned `{ apps: {...} }`, map, or array)
- * onto the built-in registry.
+ * onto the built-in registry. Disabled entries are skipped from the active registry.
  */
 export function mergeAppsRegistry(base: AppsRegistry, raw: unknown): AppsRegistry {
   const merged: AppsRegistry = { ...base };
   const source = unwrapAppsContainer(raw);
+
+  const upsert = (id: string, value: unknown) => {
+    if (!isSafeAppId(id)) return;
+    if (value && typeof value === "object") {
+      const rec = value as Record<string, unknown>;
+      if (rec.disabled === true) {
+        delete merged[id];
+        return;
+      }
+    }
+    const existing = Object.prototype.hasOwnProperty.call(merged, id) ? merged[id] : undefined;
+    const normalized = normalizeAppEntry(value, existing, id);
+    if (normalized) {
+      merged[id] = normalized;
+    }
+  };
 
   if (Array.isArray(source)) {
     for (const item of source) {
       if (!item || typeof item !== "object") continue;
       const r = item as Record<string, unknown>;
       const id = typeof r.id === "string" ? r.id.trim() : "";
-      if (!isSafeAppId(id)) continue;
-      const existing = Object.prototype.hasOwnProperty.call(merged, id) ? merged[id] : undefined;
-      const normalized = normalizeAppEntry(r, existing, id);
-      if (normalized) {
-        merged[id] = normalized;
-      }
+      upsert(id, r);
     }
   } else if (source && typeof source === "object") {
     for (const [key, value] of Object.entries(source as Record<string, unknown>)) {
-      const id = key.trim();
-      if (!isSafeAppId(id)) continue;
-      const existing = Object.prototype.hasOwnProperty.call(merged, id) ? merged[id] : undefined;
-      const normalized = normalizeAppEntry(value, existing, id);
-      if (normalized) {
-        merged[id] = normalized;
-      }
+      upsert(key.trim(), value);
     }
   }
 
-  // Keep aliases synced (e.g., "logicart" <-> "rafeeq")
+  // Keep aliases synced with canonical target (e.g. "logicart" uses "rafeeq" config & live URL)
   for (const [alias, target] of Object.entries(APP_ALIASES)) {
-    if (Object.prototype.hasOwnProperty.call(merged, target) && !Object.prototype.hasOwnProperty.call(merged, alias)) {
-      merged[alias] = { ...merged[target] };
+    if (Object.prototype.hasOwnProperty.call(merged, target)) {
+      const targetConfig = merged[target];
+      const existingAlias = Object.prototype.hasOwnProperty.call(merged, alias)
+        ? merged[alias]
+        : undefined;
+      merged[alias] = {
+        ...targetConfig,
+        ...(existingAlias?.suggestions && !targetConfig.suggestions
+          ? { suggestions: existingAlias.suggestions }
+          : {}),
+      };
     }
   }
 

@@ -8,6 +8,7 @@ export type UiCopy = {
   tagline: string;
   welcomeGreeting: string;
   unknownAppNotice: (requestedApp: string) => string;
+  mergedAppNotice: (requestedApp: string, targetName: string) => string;
   newChat: string;
   chatsHeading: string;
   searchPlaceholder: string;
@@ -95,6 +96,8 @@ const COPY: Record<Lang, UiCopy> = {
     welcomeGreeting: "أهلاً بك مع رفيق",
     unknownAppNotice: (requestedApp) =>
       `التطبيق «${requestedApp}» غير مسجّل، تم التحويل إلى المساعد الافتراضي.`,
+    mergedAppNotice: (requestedApp, targetName) =>
+      `تم دمج «${requestedApp}» في تطبيق «${targetName}».`,
     newChat: "محادثة جديدة",
     chatsHeading: "المحادثات",
     searchPlaceholder: "ابحث في المحادثات...",
@@ -180,6 +183,8 @@ const COPY: Record<Lang, UiCopy> = {
     welcomeGreeting: "Welcome to Rafeeq",
     unknownAppNotice: (requestedApp) =>
       `Unknown app "${requestedApp}". Switched to the default assistant.`,
+    mergedAppNotice: (requestedApp, targetName) =>
+      `"${requestedApp}" has been merged into "${targetName}".`,
     newChat: "New chat",
     chatsHeading: "Conversations",
     searchPlaceholder: "Search chats...",

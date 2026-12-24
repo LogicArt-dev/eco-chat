@@ -5,7 +5,11 @@ import {
   FALLBACK_APP_ID,
   type AppsRegistry,
 } from "./appConfig";
-import { loadApps, resolveAppConfig } from "./lib/appsLoader";
+import {
+  getMergedRedirects,
+  loadApps,
+  resolveAppConfig,
+} from "./lib/appsLoader";
 import { ChatHeader } from "./components/ChatHeader";
 import { Composer } from "./components/Composer";
 import { ErrorBanner } from "./components/ErrorBanner";
@@ -120,11 +124,20 @@ interface PendingRequestMeta {
 
 export function App() {
   const [registry, setRegistry] = useState<AppsRegistry>(APP_CONFIG);
+  const [mergedRedirects, setMergedRedirects] = useState<Record<string, string>>({});
   const [registryLoaded, setRegistryLoaded] = useState(false);
 
   const urlParams = useMemo(
     () => parseUrlParams(window.location.search, registry),
     [registry]
+  );
+  const requestedRawApp = useMemo(
+    () => new URLSearchParams(window.location.search).get("app")?.trim() || null,
+    []
+  );
+  const resolvedRequest = useMemo(
+    () => resolveAppConfig(requestedRawApp, registry, mergedRedirects),
+    [requestedRawApp, registry, mergedRedirects]
   );
   const copy = useMemo(() => getCopy(urlParams.lang), [urlParams.lang]);
   const initialAppId = urlParams.appId;
@@ -205,13 +218,19 @@ export function App() {
     let active = true;
     void loadApps().then((merged) => {
       if (!active) return;
+      const redirects = getMergedRedirects();
       setRegistry(merged);
+      setMergedRedirects(redirects);
       setRegistryLoaded(true);
 
-      const resolved = parseUrlParams(window.location.search, merged);
-      if (resolved.requestedAppId && (resolved.appStatus === "valid" || resolved.appStatus === "unknown")) {
+      const rawApp = new URLSearchParams(window.location.search).get("app")?.trim() || null;
+      const resolved = resolveAppConfig(rawApp, merged, redirects);
+      if (
+        resolved.requestedAppId &&
+        (resolved.status === "valid" || resolved.status === "merged" || resolved.status === "unknown")
+      ) {
         const targetAppId =
-          resolved.appStatus === "valid" ? resolved.requestedAppId : FALLBACK_APP_ID;
+          resolved.status === "unknown" ? FALLBACK_APP_ID : resolved.appId;
         const stored = loadSessionsIndex();
         const existingMatch = stored.find((s) => s.appId === targetAppId);
         if (existingMatch) {
@@ -242,12 +261,14 @@ export function App() {
   const activeSession =
     sessions.find((s) => s.id === activeSessionId) ?? sessions[0] ?? null;
   const fallbackTarget =
-    urlParams.appStatus === "unknown" ? FALLBACK_APP_ID : DEFAULT_APP_ID;
+    resolvedRequest.status === "unknown" ? FALLBACK_APP_ID : DEFAULT_APP_ID;
   const activeAppId =
-    urlParams.appStatus === "unknown" && isExplicitApp
-      ? FALLBACK_APP_ID
-      : resolveAppId(activeSession?.appId ?? initialAppId, registry, fallbackTarget);
-  const activeAppConfig = resolveAppConfig(activeAppId, registry).config;
+    resolvedRequest.status === "merged"
+      ? resolvedRequest.appId
+      : resolvedRequest.status === "unknown" && isExplicitApp
+        ? FALLBACK_APP_ID
+        : resolveAppId(activeSession?.appId ?? initialAppId, registry, fallbackTarget);
+  const activeAppConfig = resolveAppConfig(activeAppId, registry, mergedRedirects).config;
 
   // Reliably sync Logic/Art mode, language, and direction on <html>
   useEffect(() => {
@@ -868,11 +889,21 @@ export function App() {
           </div>
         )}
 
-        {registryLoaded && urlParams.appStatus === "unknown" && urlParams.requestedAppId && (
-          <div className="app-notice" role="status">
-            {copy.unknownAppNotice(urlParams.requestedAppId)}
-          </div>
-        )}
+        {registryLoaded &&
+          resolvedRequest.status === "merged" &&
+          resolvedRequest.requestedAppId && (
+            <div className="app-notice" role="status">
+              {copy.mergedAppNotice(resolvedRequest.requestedAppId, activeAppConfig.name)}
+            </div>
+          )}
+
+        {registryLoaded &&
+          resolvedRequest.status === "unknown" &&
+          resolvedRequest.requestedAppId && (
+            <div className="app-notice" role="status">
+              {copy.unknownAppNotice(resolvedRequest.requestedAppId)}
+            </div>
+          )}
 
         {dialectHintPending && settings.dialect !== "ar-msr" && (
           <div className="dialect-suggest-banner" role="status">

@@ -15,26 +15,99 @@ export interface AppsRegistryMeta {
   version: number | null;
   updatedAt: string | null;
   count: number;
+  privateApps: string[];
+  mergedApps: Record<string, string>;
+  disabledApps: string[];
 }
 
 export interface ResolvedAppConfig {
   appId: string;
   requestedAppId: string | null;
-  status: "defaulted" | "valid" | "unknown";
+  status: "defaulted" | "valid" | "merged" | "unknown";
+  mergedInto?: string;
   config: AppConfig;
 }
 
-let registryMeta: AppsRegistryMeta = {
-  version: null,
-  updatedAt: null,
-  count: Object.keys(APP_CONFIG).length,
-};
+const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
+function emptyMeta(): AppsRegistryMeta {
+  return {
+    version: null,
+    updatedAt: null,
+    count: Object.keys(APP_CONFIG).length,
+    privateApps: [],
+    mergedApps: {},
+    disabledApps: [],
+  };
+}
+
+let registryMeta: AppsRegistryMeta = emptyMeta();
+let mergedRedirects: Record<string, string> = {};
 let cachedMerged: AppsRegistry | null = null;
 let inflightLoad: Promise<AppsRegistry> | null = null;
 
 function hasKey(obj: AppsRegistry, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function isSafeKey(key: string): boolean {
+  return Boolean(key) && !UNSAFE_KEYS.has(key);
+}
+
+function extractAppsMeta(raw: unknown, fallbackCount: number): AppsRegistryMeta {
+  const meta: AppsRegistryMeta = {
+    version: null,
+    updatedAt: null,
+    count: fallbackCount,
+    privateApps: [],
+    mergedApps: {},
+    disabledApps: [],
+  };
+
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return meta;
+  }
+
+  const rec = raw as Record<string, unknown>;
+  if (typeof rec.version === "number" && Number.isFinite(rec.version)) {
+    meta.version = rec.version;
+  }
+  if (typeof rec.updatedAt === "string" && rec.updatedAt.trim()) {
+    meta.updatedAt = rec.updatedAt.trim();
+  }
+
+  const source =
+    rec.apps && typeof rec.apps === "object" && !Array.isArray(rec.apps)
+      ? (rec.apps as Record<string, unknown>)
+      : !Array.isArray(raw)
+        ? rec
+        : null;
+
+  if (!source) return meta;
+
+  const keys = Object.keys(source).filter(isSafeKey);
+  meta.count = keys.length;
+
+  for (const id of keys) {
+    const entry = source[id];
+    if (!entry || typeof entry !== "object") continue;
+    const e = entry as Record<string, unknown>;
+    if (e.visibility === "private" || e.personal === true) {
+      meta.privateApps.push(id);
+    }
+    if (e.disabled === true) {
+      meta.disabledApps.push(id);
+    }
+    if (
+      (e.status === "merged" || e.mergedInto) &&
+      typeof e.mergedInto === "string" &&
+      isSafeKey(e.mergedInto.trim())
+    ) {
+      meta.mergedApps[id] = e.mergedInto.trim();
+    }
+  }
+
+  return meta;
 }
 
 /**
@@ -45,7 +118,12 @@ export function resolveCanonicalAppId(
   registry: AppsRegistry
 ): string | null {
   const trimmed = (rawId ?? "").trim();
-  if (!trimmed) return null;
+  if (!trimmed || !isSafeKey(trimmed)) return null;
+  // Always map "logicart" and "rafeeq" to the official Rafeeq assistant config when loaded
+  if (trimmed === "logicart" || trimmed === "rafeeq") {
+    if (hasKey(registry, "rafeeq")) return "rafeeq";
+    if (hasKey(registry, "logicart")) return "logicart";
+  }
   if (hasKey(registry, trimmed)) return trimmed;
   const aliasTarget = APP_ALIASES[trimmed];
   if (aliasTarget && hasKey(registry, aliasTarget)) return aliasTarget;
@@ -53,8 +131,25 @@ export function resolveCanonicalAppId(
 }
 
 /**
+ * Returns only public, active apps suitable for any public directory UI inside eco-chat.
+ * Excludes private/personal, disabled, and merged entries.
+ */
+export function getPublicApps(
+  registry: AppsRegistry = getLoadedAppsRegistry()
+): AppConfig[] {
+  return Object.values(registry).filter(
+    (app) =>
+      app.visibility !== "private" &&
+      app.personal !== true &&
+      app.disabled !== true &&
+      app.status !== "merged"
+  );
+}
+
+/**
  * Fetches /apps.json at runtime with cache: "no-store", merges it onto built-in
- * APP_CONFIG defaults (which act as fallback), and caches the merged registry.
+ * APP_CONFIG defaults (which act as fallback), skips disabled entries, records
+ * mergedInto redirects, and caches the merged registry in memory.
  */
 export async function loadApps(url = "/apps.json"): Promise<AppsRegistry> {
   if (cachedMerged) return cachedMerged;
@@ -65,43 +160,23 @@ export async function loadApps(url = "/apps.json"): Promise<AppsRegistry> {
       const response = await fetch(url, { cache: "no-store" });
       if (!response.ok) {
         cachedMerged = { ...APP_CONFIG };
-        registryMeta = {
-          version: null,
-          updatedAt: null,
-          count: Object.keys(cachedMerged).length,
-        };
+        mergedRedirects = {};
+        registryMeta = emptyMeta();
         return cachedMerged;
       }
 
       const raw: unknown = await response.json();
       const merged = mergeAppsRegistry(APP_CONFIG, raw);
-      let version: number | null = null;
-      let updatedAt: string | null = null;
-      let count = Object.keys(merged).length;
-
-      if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-        const rec = raw as Record<string, unknown>;
-        if (typeof rec.version === "number" && Number.isFinite(rec.version)) {
-          version = rec.version;
-        }
-        if (typeof rec.updatedAt === "string" && rec.updatedAt.trim()) {
-          updatedAt = rec.updatedAt.trim();
-        }
-        if (rec.apps && typeof rec.apps === "object" && !Array.isArray(rec.apps)) {
-          count = Object.keys(rec.apps as Record<string, unknown>).length;
-        }
-      }
+      const meta = extractAppsMeta(raw, Object.keys(merged).length);
 
       cachedMerged = merged;
-      registryMeta = { version, updatedAt, count };
+      mergedRedirects = { ...meta.mergedApps };
+      registryMeta = meta;
       return cachedMerged;
     } catch {
       cachedMerged = await loadAppsRegistry(url);
-      registryMeta = {
-        version: null,
-        updatedAt: null,
-        count: Object.keys(cachedMerged).length,
-      };
+      mergedRedirects = {};
+      registryMeta = emptyMeta();
       return cachedMerged;
     } finally {
       inflightLoad = null;
@@ -119,34 +194,39 @@ export function getAppsRegistryMeta(): AppsRegistryMeta {
   return registryMeta;
 }
 
+export function getMergedRedirects(): Record<string, string> {
+  return { ...mergedRedirects };
+}
+
 export function resetAppsLoaderCache(): void {
   cachedMerged = null;
   inflightLoad = null;
-  registryMeta = {
-    version: null,
-    updatedAt: null,
-    count: Object.keys(APP_CONFIG).length,
-  };
+  mergedRedirects = {};
+  registryMeta = emptyMeta();
   resetAppsRegistryCache();
 }
 
 /**
- * Resolves the AppConfig for any requested ?app=<id> using the merged registry.
- * - Empty id -> defaults to "logicart" (or "rafeeq")
- * - Known id or alias -> returns that app's merged config
+ * Resolves the AppConfig for any requested ?app=<id> using the merged registry:
+ * - Empty id -> defaults to "rafeeq" (or "logicart")
+ * - "logicart" or "rafeeq" -> official Rafeeq assistant config
+ * - Merged app (e.g. "lamma" -> "lulu") -> resolves to target with status: "merged"
+ * - Disabled app without merge target -> falls back to "default" with status: "unknown"
+ * - Private app (e.g. "wanas", "lamha", "laqta") -> allowed on direct ?app=<id>
  * - Unknown id -> falls back to "default" with status: "unknown"
  */
 export function resolveAppConfig(
   appId: string | null | undefined,
-  registry: AppsRegistry = getLoadedAppsRegistry()
+  registry: AppsRegistry = getLoadedAppsRegistry(),
+  redirects: Record<string, string> = mergedRedirects
 ): ResolvedAppConfig {
   const trimmed = (appId ?? "").trim();
 
   if (!trimmed) {
-    const defaultKey = hasKey(registry, DEFAULT_APP_ID)
-      ? DEFAULT_APP_ID
-      : hasKey(registry, "rafeeq")
-        ? "rafeeq"
+    const defaultKey = hasKey(registry, "rafeeq")
+      ? "rafeeq"
+      : hasKey(registry, DEFAULT_APP_ID)
+        ? DEFAULT_APP_ID
         : FALLBACK_APP_ID;
     return {
       appId: defaultKey,
@@ -154,6 +234,23 @@ export function resolveAppConfig(
       status: "defaulted",
       config: registry[defaultKey] ?? APP_CONFIG[DEFAULT_APP_ID],
     };
+  }
+
+  if (
+    isSafeKey(trimmed) &&
+    Object.prototype.hasOwnProperty.call(redirects, trimmed)
+  ) {
+    const targetId = redirects[trimmed];
+    const resolvedTarget = resolveCanonicalAppId(targetId, registry);
+    if (resolvedTarget) {
+      return {
+        appId: resolvedTarget,
+        requestedAppId: trimmed,
+        status: "merged",
+        mergedInto: resolvedTarget,
+        config: registry[resolvedTarget],
+      };
+    }
   }
 
   const matched = resolveCanonicalAppId(trimmed, registry);

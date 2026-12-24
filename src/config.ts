@@ -11,3 +11,7 @@ export const MAX_IMAGE_BASE64_BYTES = 1.5 * 1024 * 1024;
 export const IMAGE_RECOMPRESS_THRESHOLD_BYTES = 1.2 * 1024 * 1024;
 export const REQUEST_TIMEOUT_MS = 30000;
 export const APP_VERSION = "2.0.0";
+
+export const FEATURE_FLAGS = {
+  imageAnalysis: false,
+} as const;
