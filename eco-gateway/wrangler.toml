@@ -7,6 +7,14 @@ workers_dev = true
 name = "BUS_HUB"
 class_name = "BusHub"
 
+[[durable_objects.bindings]]
+name = "SILA_HUB"
+class_name = "SilaHub"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["BusHub"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["SilaHub"]

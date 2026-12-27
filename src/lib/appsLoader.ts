@@ -16,6 +16,8 @@ export interface AppsRegistryMeta {
   updatedAt: string | null;
   count: number;
   privateApps: string[];
+  hiddenApps: string[];
+  deprecatedApps: string[];
   mergedApps: Record<string, string>;
   disabledApps: string[];
 }
@@ -25,6 +27,7 @@ export interface ResolvedAppConfig {
   requestedAppId: string | null;
   status: "defaulted" | "valid" | "merged" | "unknown";
   mergedInto?: string;
+  deprecated?: boolean;
   config: AppConfig;
 }
 
@@ -36,6 +39,8 @@ function emptyMeta(): AppsRegistryMeta {
     updatedAt: null,
     count: Object.keys(APP_CONFIG).length,
     privateApps: [],
+    hiddenApps: [],
+    deprecatedApps: [],
     mergedApps: {},
     disabledApps: [],
   };
@@ -60,6 +65,8 @@ function extractAppsMeta(raw: unknown, fallbackCount: number): AppsRegistryMeta 
     updatedAt: null,
     count: fallbackCount,
     privateApps: [],
+    hiddenApps: [],
+    deprecatedApps: [],
     mergedApps: {},
     disabledApps: [],
   };
@@ -95,11 +102,17 @@ function extractAppsMeta(raw: unknown, fallbackCount: number): AppsRegistryMeta 
     if (e.visibility === "private" || e.personal === true) {
       meta.privateApps.push(id);
     }
+    if (e.visibility === "hidden") {
+      meta.hiddenApps.push(id);
+    }
+    if (e.deprecated === true) {
+      meta.deprecatedApps.push(id);
+    }
     if (e.disabled === true) {
       meta.disabledApps.push(id);
     }
     if (
-      (e.status === "merged" || e.mergedInto) &&
+      (e.status === "merged" || e.deprecated === true || e.mergedInto) &&
       typeof e.mergedInto === "string" &&
       isSafeKey(e.mergedInto.trim())
     ) {
@@ -140,8 +153,10 @@ export function getPublicApps(
   return Object.values(registry).filter(
     (app) =>
       app.visibility !== "private" &&
+      app.visibility !== "hidden" &&
       app.personal !== true &&
       app.disabled !== true &&
+      app.deprecated !== true &&
       app.status !== "merged"
   );
 }
@@ -248,6 +263,7 @@ export function resolveAppConfig(
         requestedAppId: trimmed,
         status: "merged",
         mergedInto: resolvedTarget,
+        deprecated: registryMeta.deprecatedApps.includes(trimmed),
         config: registry[resolvedTarget],
       };
     }

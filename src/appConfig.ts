@@ -1,4 +1,4 @@
-export type AppVisibility = "public" | "private";
+export type AppVisibility = "public" | "private" | "hidden";
 export type AppStatus = "live" | "planned" | "merged";
 
 export type AppConfig = {
@@ -15,6 +15,7 @@ export type AppConfig = {
   url?: string | null;
   mergedInto?: string;
   disabled?: boolean;
+  deprecated?: boolean;
   welcome: string;
   systemPrompt: string;
   accent?: string;
@@ -114,6 +115,10 @@ export const APP_CONFIG: AppsRegistry = {
   },
   hasem: {
     name: "حاسم",
+    visibility: "public",
+    built: true,
+    status: "live",
+    url: "https://hasem.logicart.workers.dev",
     welcome: "أهلاً بك في حاسم! اسألني عن المباريات والبطولات.",
     systemPrompt: withSharedProtocols(
       "أنت مساعد رياضي دقيق وموضوعي داخل تطبيق حاسم لنتائج المباريات. أجب بإيجاز ووضوح. إذا سُئلت عن نتائج مباريات حديثة جداً قد لا تتوفر في معرفتك، وضّح ذلك بصراحة ولا تختلق نتائج أو أهدافاً."
@@ -171,7 +176,7 @@ function normalizeAppEntry(raw: unknown, existing?: AppConfig, id?: string): App
   const safeMode =
     typeof r.safeMode === "string" && r.safeMode.trim() ? r.safeMode.trim() : existing?.safeMode;
   const visibility: AppVisibility | undefined =
-    r.visibility === "private" || r.visibility === "public"
+    r.visibility === "private" || r.visibility === "public" || r.visibility === "hidden"
       ? r.visibility
       : existing?.visibility;
   const personal =
@@ -194,6 +199,8 @@ function normalizeAppEntry(raw: unknown, existing?: AppConfig, id?: string): App
       : existing?.mergedInto;
   const disabled =
     typeof r.disabled === "boolean" ? r.disabled : existing?.disabled;
+  const deprecated =
+    typeof r.deprecated === "boolean" ? r.deprecated : existing?.deprecated;
   const accent =
     typeof r.accent === "string" && r.accent.trim() ? r.accent.trim() : existing?.accent;
   const suggestions = Array.isArray(r.suggestions)
@@ -216,6 +223,7 @@ function normalizeAppEntry(raw: unknown, existing?: AppConfig, id?: string): App
     ...(url !== undefined ? { url } : {}),
     ...(mergedInto ? { mergedInto } : {}),
     ...(typeof disabled === "boolean" ? { disabled } : {}),
+    ...(typeof deprecated === "boolean" ? { deprecated } : {}),
     welcome,
     systemPrompt,
     ...(accent ? { accent } : {}),
@@ -235,7 +243,7 @@ function unwrapAppsContainer(raw: unknown): unknown {
 
 /**
  * Safely merges a parsed /apps.json payload (versioned `{ apps: {...} }`, map, or array)
- * onto the built-in registry. Disabled entries are skipped from the active registry.
+ * onto the built-in registry. Disabled or deprecated entries are skipped from the active registry.
  */
 export function mergeAppsRegistry(base: AppsRegistry, raw: unknown): AppsRegistry {
   const merged: AppsRegistry = { ...base };
@@ -245,7 +253,7 @@ export function mergeAppsRegistry(base: AppsRegistry, raw: unknown): AppsRegistr
     if (!isSafeAppId(id)) return;
     if (value && typeof value === "object") {
       const rec = value as Record<string, unknown>;
-      if (rec.disabled === true) {
+      if (rec.disabled === true || rec.deprecated === true) {
         delete merged[id];
         return;
       }

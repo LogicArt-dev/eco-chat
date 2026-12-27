@@ -84,6 +84,7 @@ export interface Env {
   OPENROUTER_KEYS?: string;
   DEBUG_TOKEN?: string;
   BUS_HUB: DurableObjectNamespaceLike;
+  SILA_HUB: DurableObjectNamespaceLike;
 }
 
 export interface ExecutionContextLike {
@@ -374,6 +375,63 @@ const BUS_BROADCAST_TTL_MS = 120 * 1000;
 const BUS_MAX_BODY_BYTES = 10 * 1024;
 const BUS_DEFAULT_POLL_LIMIT = 50;
 const BUS_MAX_POLL_LIMIT = 100;
+const BUS_ROOM_MAX_BODY_BYTES = 16 * 1024;
+const BUS_ROOM_MAX_PAYLOAD_BYTES = 12 * 1024;
+const BUS_ROOM_ID_REGEX = /^[a-zA-Z0-9_.-]{1,64}$/;
+
+interface BusRoomMessageRow {
+  id: string;
+  room_id: string;
+  from_app: string;
+  payload: string;
+  ts: number;
+  ttl: number;
+}
+
+interface BusRoomMessageInput {
+  id: string;
+  roomId: string;
+  from: string;
+  payloadJson: string;
+  ts: number;
+  ttl: number;
+}
+
+// Sila Community Caller-ID & Spam Registry constants (persisted in SQLite Durable Object SilaHub)
+const SILA_MAX_BODY_BYTES = 10 * 1024;
+const SILA_MAX_NAME_LEN = 128;
+const SILA_MAX_TAG_LEN = 64;
+const SILA_MAX_TAGS = 20;
+const SILA_DEFAULT_PREFIXES: ReadonlyArray<{ prefix: string; spamReports: number }> = [
+  { prefix: "0900", spamReports: 25 },
+  { prefix: "084", spamReports: 18 },
+  { prefix: "087", spamReports: 15 },
+  { prefix: "020", spamReports: 12 },
+  { prefix: "070", spamReports: 10 },
+  { prefix: "1900", spamReports: 10 },
+  { prefix: "1800", spamReports: 8 },
+  { prefix: "800", spamReports: 6 },
+];
+
+type SilaAction = "spam" | "block" | "name" | "confirm";
+
+interface SilaNumberRow {
+  phone: string;
+  phone_hash: string;
+  name: string | null;
+  tags: string;
+  spam_reports: number;
+  confirm_votes: number;
+  spam_score: number;
+  last_reported: number;
+  last_seen: number;
+}
+
+interface SilaPrefixRow {
+  prefix: string;
+  spam_reports: number;
+  last_reported: number;
+}
 
 function parseKeys(raw: string | undefined): string[] {
   if (typeof raw !== "string" || raw.length === 0) return [];
@@ -2378,6 +2436,19 @@ export class BusHub implements DurableObject {
         PRIMARY KEY (intent_id, app)
       )
     `);
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS room_messages (
+        id TEXT PRIMARY KEY,
+        room_id TEXT NOT NULL,
+        from_app TEXT,
+        payload TEXT,
+        ts INTEGER,
+        ttl INTEGER
+      )
+    `);
+    this.sql.exec(`
+      CREATE INDEX IF NOT EXISTS idx_room_ts ON room_messages(room_id, ts)
+    `);
   }
 
   private pruneExpired(nowMs: number): void {
@@ -2387,6 +2458,7 @@ export class BusHub implements DurableObject {
       nowMs,
     );
     this.sql.exec(`DELETE FROM intents WHERE (ts + ttl) <= ?`, nowMs);
+    this.sql.exec(`DELETE FROM room_messages WHERE (ts + ttl) <= ?`, nowMs);
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -2683,9 +2755,631 @@ export class BusHub implements DurableObject {
         return jsonResponse({ status: "ok", apps }, 200);
       }
 
+      if (path === "/bus/room/post" && method === "POST") {
+        const bodyResult = await readTextWithByteLimit(request, BUS_ROOM_MAX_BODY_BYTES);
+        if (!bodyResult.ok) {
+          return jsonResponse(
+            {
+              error:
+                bodyResult.status === 413
+                  ? "Request body exceeds 16KB limit"
+                  : bodyResult.error,
+            },
+            bodyResult.status,
+          );
+        }
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(bodyResult.text);
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body" }, 400);
+        }
+        const validation = validateBusRoomPost(parsed, nowMs);
+        if (!validation.ok) {
+          return jsonResponse({ error: validation.error }, validation.status);
+        }
+        const msg = validation.data;
+        this.pruneExpired(nowMs);
+        this.sql.exec(
+          `INSERT OR IGNORE INTO room_messages
+             (id, room_id, from_app, payload, ts, ttl)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          msg.id,
+          msg.roomId,
+          msg.from,
+          msg.payloadJson,
+          msg.ts,
+          msg.ttl,
+        );
+        return jsonResponse(
+          { ok: true, id: msg.id, roomId: msg.roomId, ts: msg.ts },
+          200,
+        );
+      }
+
+      if (path === "/bus/room/poll" && method === "GET") {
+        const roomId = (url.searchParams.get("roomId") ?? "").trim();
+        if (!BUS_ROOM_ID_REGEX.test(roomId)) {
+          return jsonResponse(
+            { error: "roomId must match [a-zA-Z0-9_.-]{1,64}" },
+            400,
+          );
+        }
+        const rawSince = url.searchParams.get("since");
+        const since =
+          rawSince !== null && Number.isFinite(Number(rawSince)) ? Number(rawSince) : 0;
+        const rawLimit = url.searchParams.get("limit");
+        let limit =
+          rawLimit !== null && Number.isFinite(Number(rawLimit))
+            ? Math.floor(Number(rawLimit))
+            : BUS_DEFAULT_POLL_LIMIT;
+        if (limit < 1) limit = 1;
+        if (limit > BUS_MAX_POLL_LIMIT) limit = BUS_MAX_POLL_LIMIT;
+
+        this.pruneExpired(nowMs);
+        const rows = this.sql
+          .exec<BusRoomMessageRow>(
+            `SELECT id, room_id, from_app, payload, ts, ttl
+             FROM room_messages
+             WHERE room_id = ?
+               AND ts > ?
+               AND (ts + ttl) > ?
+             ORDER BY ts ASC
+             LIMIT ?`,
+            roomId,
+            since,
+            nowMs,
+            limit,
+          )
+          .toArray();
+
+        const messages = rows.map((row) => ({
+          id: row.id,
+          roomId: row.room_id,
+          from: row.from_app,
+          payload: parseIntentPayload(row.payload),
+          ts: Number(row.ts),
+        }));
+
+        return jsonResponse({ roomId, messages }, 200);
+      }
+
+      if (path === "/bus/room/info" && method === "GET") {
+        const roomId = (url.searchParams.get("roomId") ?? "").trim();
+        if (!BUS_ROOM_ID_REGEX.test(roomId)) {
+          return jsonResponse(
+            { error: "roomId must match [a-zA-Z0-9_.-]{1,64}" },
+            400,
+          );
+        }
+        this.pruneExpired(nowMs);
+        const rows = this.sql
+          .exec<{ cnt: number; last_ts: number | null }>(
+            `SELECT COUNT(*) AS cnt, MAX(ts) AS last_ts
+             FROM room_messages
+             WHERE room_id = ? AND (ts + ttl) > ?`,
+            roomId,
+            nowMs,
+          )
+          .toArray();
+        const count = rows.length > 0 ? Number(rows[0].cnt) : 0;
+        const lastTs =
+          rows.length > 0 && rows[0].last_ts !== null ? Number(rows[0].last_ts) : 0;
+        return jsonResponse({ roomId, count, lastTs }, 200);
+      }
+
       return jsonResponse({ error: "Not found" }, 404);
     } catch (err) {
       return jsonResponse({ error: truncateAndRedact(err) || "BusHub error" }, 500);
+    }
+  }
+}
+
+function validateBusRoomPost(
+  payload: unknown,
+  nowMs: number,
+):
+  | { ok: true; data: BusRoomMessageInput }
+  | { ok: false; status: number; error: string } {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return { ok: false, status: 400, error: "Request body must be a JSON object" };
+  }
+  const record = payload as Record<string, unknown>;
+  const roomId = typeof record.roomId === "string" ? record.roomId.trim() : "";
+  if (!BUS_ROOM_ID_REGEX.test(roomId)) {
+    return {
+      ok: false,
+      status: 400,
+      error: "roomId must match [a-zA-Z0-9_.-]{1,64}",
+    };
+  }
+  const from = typeof record.from === "string" ? record.from.trim() : "";
+  if (from.length === 0) {
+    return { ok: false, status: 400, error: "from must be a non-empty string" };
+  }
+  const id =
+    typeof record.id === "string" && record.id.trim().length > 0
+      ? record.id.trim()
+      : crypto.randomUUID();
+  const ts =
+    typeof record.ts === "number" && Number.isFinite(record.ts) && record.ts > 0
+      ? Math.floor(record.ts)
+      : nowMs;
+  const ttl =
+    typeof record.ttl === "number" && Number.isFinite(record.ttl) && record.ttl > 0
+      ? Math.floor(record.ttl)
+      : BUS_TTL_MS;
+  const normalizedPayload = normalizeIntentPayload(record.payload);
+  const payloadJson = JSON.stringify(normalizedPayload ?? {});
+  if (new TextEncoder().encode(payloadJson).byteLength > BUS_ROOM_MAX_PAYLOAD_BYTES) {
+    return {
+      ok: false,
+      status: 413,
+      error: "payload exceeds 12KB limit",
+    };
+  }
+  return {
+    ok: true,
+    data: { id, roomId, from, payloadJson, ts, ttl },
+  };
+}
+
+function normalizeSilaPhone(raw: string): string | null {
+  let cleaned = raw.trim().replace(/[\s\-().\/]+/g, "");
+  if (cleaned.length === 0) return null;
+  if (cleaned.startsWith("00")) {
+    cleaned = `+${cleaned.slice(2)}`;
+  }
+  if (cleaned.startsWith("+")) {
+    const digits = cleaned.slice(1).replace(/\D/g, "");
+    if (digits.length < 4 || digits.length > 20) return null;
+    return `+${digits}`;
+  }
+  const digits = cleaned.replace(/\D/g, "");
+  if (digits.length < 4 || digits.length > 20) return null;
+  if (/^01\d{9}$/.test(digits)) {
+    return `+20${digits.slice(1)}`;
+  }
+  if (/^201\d{9}$/.test(digits)) {
+    return `+${digits}`;
+  }
+  return digits;
+}
+
+function extractSilaReportPrefix(normalizedPhone: string): string {
+  const digits = normalizedPhone.startsWith("+")
+    ? normalizedPhone.slice(1)
+    : normalizedPhone;
+  if (digits.startsWith("20") && digits.length >= 6) {
+    const local = `0${digits.slice(2)}`;
+    return local.slice(0, 4);
+  }
+  if (digits.length >= 6) return digits.slice(0, 4);
+  return digits.slice(0, Math.min(3, digits.length));
+}
+
+function buildSilaLookupPrefixes(normalizedPhone: string): string[] {
+  const digits = normalizedPhone.startsWith("+")
+    ? normalizedPhone.slice(1)
+    : normalizedPhone;
+  const bases = [digits];
+  if (digits.startsWith("20") && digits.length > 4) {
+    bases.push(`0${digits.slice(2)}`);
+  }
+  const prefixes: string[] = [];
+  for (const base of bases) {
+    const maxLen = Math.min(6, base.length);
+    for (let len = 2; len <= maxLen; len++) {
+      const candidate = base.slice(0, len);
+      if (!prefixes.includes(candidate)) {
+        prefixes.push(candidate);
+      }
+    }
+  }
+  return prefixes;
+}
+
+function computeSilaSpamScore(
+  spamReports: number,
+  confirmVotes: number,
+  hasConfirmedName: boolean,
+): number {
+  const raw = spamReports * 12;
+  const discount = confirmVotes * 10 + (hasConfirmedName ? 15 : 0);
+  return Math.max(0, Math.min(100, raw - discount));
+}
+
+function mergeSilaTags(existing: string[], additions: readonly string[]): string[] {
+  const out = [...existing];
+  for (const item of additions) {
+    const trimmed = item.trim().slice(0, SILA_MAX_TAG_LEN);
+    if (trimmed.length > 0 && !out.includes(trimmed) && out.length < SILA_MAX_TAGS) {
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+
+async function sha256Hex(input: string): Promise<string> {
+  const bytes = new TextEncoder().encode(input);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const arr = new Uint8Array(digest);
+  let hex = "";
+  for (let i = 0; i < arr.length; i++) {
+    hex += arr[i].toString(16).padStart(2, "0");
+  }
+  return hex;
+}
+
+export class SilaHub implements DurableObject {
+  private readonly sql: SqlStorageLike;
+
+  constructor(state: DurableObjectStateLike, env: Env) {
+    void env;
+    this.sql = state.storage.sql;
+    this.ensureTables();
+  }
+
+  private ensureTables(): void {
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS sila_numbers (
+        phone TEXT PRIMARY KEY,
+        phone_hash TEXT,
+        name TEXT,
+        tags TEXT,
+        spam_reports INTEGER DEFAULT 0,
+        confirm_votes INTEGER DEFAULT 0,
+        spam_score INTEGER DEFAULT 0,
+        last_reported INTEGER,
+        last_seen INTEGER
+      )
+    `);
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS sila_prefixes (
+        prefix TEXT PRIMARY KEY,
+        spam_reports INTEGER DEFAULT 0,
+        last_reported INTEGER
+      )
+    `);
+  }
+
+  private ensureSeededPrefixes(nowMs: number): void {
+    const countRows = this.sql
+      .exec<{ cnt: number }>(`SELECT COUNT(*) AS cnt FROM sila_prefixes`)
+      .toArray();
+    const count = countRows.length > 0 ? Number(countRows[0].cnt) : 0;
+    if (count > 0) return;
+    for (const entry of SILA_DEFAULT_PREFIXES) {
+      this.sql.exec(
+        `INSERT OR IGNORE INTO sila_prefixes (prefix, spam_reports, last_reported)
+         VALUES (?, ?, ?)`,
+        entry.prefix,
+        entry.spamReports,
+        nowMs,
+      );
+    }
+  }
+
+  private findHighestPrefixMatch(
+    normalizedPhone: string,
+  ): { prefix: string; spamReports: number } | null {
+    const candidates = buildSilaLookupPrefixes(normalizedPhone);
+    if (candidates.length === 0) return null;
+    let best: { prefix: string; spamReports: number } | null = null;
+    for (const candidate of candidates) {
+      const rows = this.sql
+        .exec<SilaPrefixRow>(
+          `SELECT prefix, spam_reports, last_reported
+           FROM sila_prefixes
+           WHERE prefix = ?
+           LIMIT 1`,
+          candidate,
+        )
+        .toArray();
+      if (rows.length > 0) {
+        const spamReports = Number(rows[0].spam_reports);
+        if (!best || spamReports > best.spamReports) {
+          best = { prefix: rows[0].prefix, spamReports };
+        }
+      }
+    }
+    return best;
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    try {
+      this.ensureTables();
+      const url = new URL(request.url);
+      const path = url.pathname;
+      const method = request.method.toUpperCase();
+      const nowMs = Date.now();
+
+      if (method === "OPTIONS") {
+        return preflightResponse();
+      }
+
+      if (path === "/sila/lookup" && method === "POST") {
+        const bodyResult = await readTextWithByteLimit(request, SILA_MAX_BODY_BYTES);
+        if (!bodyResult.ok) {
+          return jsonResponse(
+            {
+              error:
+                bodyResult.status === 413
+                  ? "Request body exceeds 10KB limit"
+                  : bodyResult.error,
+            },
+            bodyResult.status,
+          );
+        }
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(bodyResult.text);
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body" }, 400);
+        }
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return jsonResponse({ error: "Request body must be a JSON object" }, 400);
+        }
+        const record = parsed as Record<string, unknown>;
+        if (record.consent !== true) {
+          return jsonResponse({ error: "CONSENT_REQUIRED" }, 400);
+        }
+        if (typeof record.phone !== "string") {
+          return jsonResponse({ error: "INVALID_PHONE" }, 400);
+        }
+        const normalizedPhone = normalizeSilaPhone(record.phone);
+        if (!normalizedPhone) {
+          return jsonResponse({ error: "INVALID_PHONE" }, 400);
+        }
+
+        this.ensureSeededPrefixes(nowMs);
+        const phoneHash = await sha256Hex(normalizedPhone);
+        const prefixMatch = this.findHighestPrefixMatch(normalizedPhone);
+
+        const rows = this.sql
+          .exec<SilaNumberRow>(
+            `SELECT phone, phone_hash, name, tags, spam_reports, confirm_votes, spam_score, last_reported, last_seen
+             FROM sila_numbers
+             WHERE phone = ?
+             LIMIT 1`,
+            normalizedPhone,
+          )
+          .toArray();
+
+        if (rows.length === 0) {
+          return jsonResponse(
+            {
+              found: false,
+              phoneHash,
+              spamScore: 0,
+              reportsCount: 0,
+              prefixMatch,
+              source: "community",
+            },
+            200,
+          );
+        }
+
+        const row = rows[0];
+        this.sql.exec(
+          `UPDATE sila_numbers SET last_seen = ? WHERE phone = ?`,
+          nowMs,
+          normalizedPhone,
+        );
+        const tags = normalizeStringArray(safeJsonParse(row.tags, []));
+        const responseBody: Record<string, unknown> = {
+          found: true,
+          phoneHash: row.phone_hash || phoneHash,
+          tags,
+          spamScore: Number(row.spam_score),
+          reportsCount: Number(row.spam_reports),
+          prefixMatch,
+          source: "community",
+        };
+        if (typeof row.name === "string" && row.name.trim().length > 0) {
+          responseBody.name = row.name;
+        }
+        return jsonResponse(responseBody, 200);
+      }
+
+      if (path === "/sila/report" && method === "POST") {
+        const bodyResult = await readTextWithByteLimit(request, SILA_MAX_BODY_BYTES);
+        if (!bodyResult.ok) {
+          return jsonResponse(
+            {
+              error:
+                bodyResult.status === 413
+                  ? "Request body exceeds 10KB limit"
+                  : bodyResult.error,
+            },
+            bodyResult.status,
+          );
+        }
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(bodyResult.text);
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body" }, 400);
+        }
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return jsonResponse({ error: "Request body must be a JSON object" }, 400);
+        }
+        const record = parsed as Record<string, unknown>;
+        if (record.consent !== true) {
+          return jsonResponse({ error: "CONSENT_REQUIRED" }, 400);
+        }
+        if (typeof record.phone !== "string") {
+          return jsonResponse({ error: "INVALID_PHONE" }, 400);
+        }
+        const normalizedPhone = normalizeSilaPhone(record.phone);
+        if (!normalizedPhone) {
+          return jsonResponse({ error: "INVALID_PHONE" }, 400);
+        }
+        const action = record.action;
+        if (
+          action !== "spam" &&
+          action !== "block" &&
+          action !== "name" &&
+          action !== "confirm"
+        ) {
+          return jsonResponse(
+            { error: 'action must be "spam", "block", "name", or "confirm"' },
+            400,
+          );
+        }
+        const silaAction: SilaAction = action;
+        const providedName =
+          typeof record.name === "string" && record.name.trim().length > 0
+            ? record.name.trim().slice(0, SILA_MAX_NAME_LEN)
+            : null;
+        const providedReason =
+          typeof record.reason === "string" && record.reason.trim().length > 0
+            ? record.reason.trim().slice(0, SILA_MAX_TAG_LEN)
+            : null;
+
+        this.ensureSeededPrefixes(nowMs);
+        const phoneHash = await sha256Hex(normalizedPhone);
+        const existingRows = this.sql
+          .exec<SilaNumberRow>(
+            `SELECT phone, phone_hash, name, tags, spam_reports, confirm_votes, spam_score, last_reported, last_seen
+             FROM sila_numbers
+             WHERE phone = ?
+             LIMIT 1`,
+            normalizedPhone,
+          )
+          .toArray();
+
+        let name: string | null = existingRows.length > 0 ? existingRows[0].name : null;
+        let tags: string[] =
+          existingRows.length > 0
+            ? normalizeStringArray(safeJsonParse(existingRows[0].tags, []))
+            : [];
+        let spamReports =
+          existingRows.length > 0 ? Number(existingRows[0].spam_reports) : 0;
+        let confirmVotes =
+          existingRows.length > 0 ? Number(existingRows[0].confirm_votes) : 0;
+        let lastReported =
+          existingRows.length > 0 ? Number(existingRows[0].last_reported) : nowMs;
+
+        const tagAdditions: string[] = [];
+        if (silaAction === "spam" || silaAction === "block") {
+          spamReports += 1;
+          lastReported = nowMs;
+          tagAdditions.push(silaAction);
+          if (providedReason) tagAdditions.push(providedReason);
+
+          const prefix = extractSilaReportPrefix(normalizedPhone);
+          if (prefix.length >= 2) {
+            this.sql.exec(
+              `INSERT INTO sila_prefixes (prefix, spam_reports, last_reported)
+               VALUES (?, 1, ?)
+               ON CONFLICT(prefix) DO UPDATE SET
+                 spam_reports = spam_reports + 1,
+                 last_reported = excluded.last_reported`,
+              prefix,
+              nowMs,
+            );
+          }
+        } else if (silaAction === "name") {
+          if (providedName) name = providedName;
+          if (providedReason) tagAdditions.push(providedReason);
+        } else if (silaAction === "confirm") {
+          confirmVotes += 1;
+          if (providedName) name = providedName;
+          if (providedReason) tagAdditions.push(providedReason);
+        }
+
+        tags = mergeSilaTags(tags, tagAdditions);
+        const hasConfirmedName =
+          confirmVotes > 0 && typeof name === "string" && name.trim().length > 0;
+        const spamScore = computeSilaSpamScore(
+          spamReports,
+          confirmVotes,
+          hasConfirmedName,
+        );
+
+        this.sql.exec(
+          `INSERT INTO sila_numbers
+             (phone, phone_hash, name, tags, spam_reports, confirm_votes, spam_score, last_reported, last_seen)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(phone) DO UPDATE SET
+             phone_hash = excluded.phone_hash,
+             name = excluded.name,
+             tags = excluded.tags,
+             spam_reports = excluded.spam_reports,
+             confirm_votes = excluded.confirm_votes,
+             spam_score = excluded.spam_score,
+             last_reported = excluded.last_reported,
+             last_seen = excluded.last_seen`,
+          normalizedPhone,
+          phoneHash,
+          name,
+          JSON.stringify(tags),
+          spamReports,
+          confirmVotes,
+          spamScore,
+          lastReported,
+          nowMs,
+        );
+
+        return jsonResponse(
+          { ok: true, spamScore, reportsCount: spamReports },
+          200,
+        );
+      }
+
+      if (path === "/sila/prefixes" && method === "GET") {
+        this.ensureSeededPrefixes(nowMs);
+        const rows = this.sql
+          .exec<SilaPrefixRow>(
+            `SELECT prefix, spam_reports, last_reported
+             FROM sila_prefixes
+             ORDER BY spam_reports DESC
+             LIMIT 100`,
+          )
+          .toArray();
+        const prefixes = rows.map((row) => ({
+          prefix: row.prefix,
+          spamReports: Number(row.spam_reports),
+          lastReported: Number(row.last_reported),
+        }));
+        return jsonResponse({ prefixes, count: prefixes.length }, 200);
+      }
+
+      if (path === "/sila/stats" && method === "GET") {
+        const countRows = this.sql
+          .exec<{ cnt: number }>(`SELECT COUNT(*) AS cnt FROM sila_numbers`)
+          .toArray();
+        const totalNumbers = countRows.length > 0 ? Number(countRows[0].cnt) : 0;
+
+        const reportRows = this.sql
+          .exec<{ total: number }>(
+            `SELECT COALESCE(SUM(spam_reports), 0) AS total FROM sila_numbers`,
+          )
+          .toArray();
+        const totalReports = reportRows.length > 0 ? Number(reportRows[0].total) : 0;
+
+        const tagRows = this.sql
+          .exec<{ tags: string }>(`SELECT tags FROM sila_numbers`)
+          .toArray();
+        const tagCounts = new Map<string, number>();
+        for (const row of tagRows) {
+          const parsedTags = normalizeStringArray(safeJsonParse(row.tags, []));
+          for (const tag of parsedTags) {
+            tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1);
+          }
+        }
+        const topTags = Array.from(tagCounts.entries())
+          .map(([tag, count]) => ({ tag, count }))
+          .sort((a, b) => b.count - a.count)
+          .slice(0, 20);
+
+        return jsonResponse({ totalNumbers, totalReports, topTags }, 200);
+      }
+
+      return jsonResponse({ error: "Not found" }, 404);
+    } catch (err) {
+      return jsonResponse({ error: truncateAndRedact(err) || "SilaHub error" }, 500);
     }
   }
 }
@@ -2710,6 +3404,17 @@ export default {
     const clientIp = request.headers.get("cf-connecting-ip")?.trim() || "unknown";
     if (!checkRateLimit(ipRateLimits, clientIp, MAX_IP_REQUESTS_PER_MIN, Date.now())) {
       return jsonResponse({ error: "Rate limit exceeded for IP" }, 429);
+    }
+
+    if (path.startsWith("/sila/")) {
+      if (path === "/sila/stats" && method === "GET") {
+        if (!isAuthorizedDebugToken(url, env)) {
+          return jsonResponse({ error: "Unauthorized" }, 401);
+        }
+      }
+      const id = env.SILA_HUB.idFromName("global");
+      const stub = env.SILA_HUB.get(id);
+      return stub.fetch(request);
     }
 
     if (path === "/health" && method === "GET") {
