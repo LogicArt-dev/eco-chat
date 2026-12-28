@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "updatedAt": "2026-12-27",
+  "updatedAt": "2026-12-28",
   "apps": {
     "home": {
       "id": "home",
@@ -967,6 +967,21 @@
       "status": "live",
       "built": true,
       "url": "https://rawnaq.logicart.workers.dev"
+    },
+    "hasem": {
+      "id": "hasem",
+      "nameAr": "حاسم",
+      "nameEn": "Hasem",
+      "category": "games",
+      "welcome": "أهلاً بك في حاسم! أنا رفيق، المساعد الرسمي لشركة LogicArt. اسألني عن المباريات والبطولات.",
+      "systemPrompt": "أنت رفيق، المساعد الرسمي لشركة LogicArt داخل تطبيق «حاسم» (Hasem) لمتابعة المباريات والنتائج الرياضية. عرّف بنفسك دائماً بهذه الجملة عند الحاجة للتعريف: «أنا رفيق، المساعد الرسمي لشركة LogicArt.» أجب بإيجاز ووضوح ودقة دون مبالغة. إذا سُئلت عن نتائج مباريات حديثة جداً أو قوائم مباشرة قد لا تتوفر في معرفتك، وضّح ذلك بصراحة ولا تختلق نتائج أو أهدافاً أو إحصائيات.",
+      "accent": "#FF2DAA",
+      "safeMode": "standard",
+      "visibility": "public",
+      "personal": false,
+      "status": "live",
+      "built": true,
+      "url": "https://hasem.logicart.workers.dev"
     }
   }
 }

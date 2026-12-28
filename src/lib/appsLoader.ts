@@ -145,20 +145,35 @@ export function resolveCanonicalAppId(
 
 /**
  * Returns only public, active apps suitable for any public directory UI inside eco-chat.
- * Excludes private/personal, disabled, and merged entries.
+ * Excludes private/personal, hidden, disabled, deprecated, merged, internal fallback ("default"),
+ * and duplicate alias entries.
  */
 export function getPublicApps(
   registry: AppsRegistry = getLoadedAppsRegistry()
 ): AppConfig[] {
-  return Object.values(registry).filter(
-    (app) =>
-      app.visibility !== "private" &&
-      app.visibility !== "hidden" &&
-      app.personal !== true &&
-      app.disabled !== true &&
-      app.deprecated !== true &&
-      app.status !== "merged"
-  );
+  const seenIds = new Set<string>();
+  const results: AppConfig[] = [];
+
+  for (const [key, app] of Object.entries(registry)) {
+    if (key === FALLBACK_APP_ID) continue;
+    if (key in APP_ALIASES && hasKey(registry, APP_ALIASES[key])) continue;
+    if (
+      app.visibility === "private" ||
+      app.visibility === "hidden" ||
+      app.personal === true ||
+      app.disabled === true ||
+      app.deprecated === true ||
+      app.status === "merged"
+    ) {
+      continue;
+    }
+    const dedupeKey = app.id || key;
+    if (seenIds.has(dedupeKey)) continue;
+    seenIds.add(dedupeKey);
+    results.push(app);
+  }
+
+  return results;
 }
 
 /**

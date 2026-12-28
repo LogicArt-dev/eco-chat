@@ -57,7 +57,7 @@ const EXPECTED_CORE_MERGED: Record<string, string> = {
 const EXPECTED_STANDALONE_BUILT = [
   "rafeeq", "bari", "sama", "rawnaq", "zad", "wafra", "lazza", "burhaan",
   "sigha", "naqsh", "sawn", "mizan", "mirsal", "souq", "wiam", "nsour",
-  "home", "lulu", "sakina", "bayan", "siraj",
+  "home", "lulu", "sakina", "hasem", "bayan", "siraj",
 ];
 
 function readAppsJson(): {
@@ -69,10 +69,10 @@ function readAppsJson(): {
   return JSON.parse(fs.readFileSync(filePath, "utf8"));
 }
 
-test("public/apps.json implements FINAL LogicArt OS merged architecture (60 apps)", () => {
+test("public/apps.json implements FINAL LogicArt OS merged architecture (61 entries: 34 public, 22 deprecated/hidden, 5 private)", () => {
   const data = readAppsJson();
   assert.equal(data.version, 2);
-  assert.equal(Object.keys(data.apps).length, 60);
+  assert.equal(Object.keys(data.apps).length, 61);
 
   // Every app retains Rafeeq identity line
   for (const [id, entry] of Object.entries(data.apps)) {
@@ -164,13 +164,17 @@ test("appsLoader resolves all deprecated apps to mergedInto targets and hides di
     assert.equal(capturedCacheMode, "no-store");
 
     const meta = getAppsRegistryMeta();
-    assert.equal(meta.count, 60);
+    assert.equal(meta.count, 61);
     assert.equal(meta.deprecatedApps.length, 22);
     assert.equal(meta.hiddenApps.length, 22);
     assert.deepEqual([...meta.privateApps].sort(), EXPECTED_PRIVATE);
 
     const redirects = getMergedRedirects();
-    const publicIds = getPublicApps(loaded).map((a) => a.id).filter(Boolean) as string[];
+    const publicApps = getPublicApps(loaded);
+    const publicIds = publicApps.map((a) => a.id).filter(Boolean) as string[];
+    assert.equal(publicIds.length, 34, `Expected 34 deduplicated active public apps, found ${publicIds.length}`);
+    assert.ok(publicIds.includes("hasem"));
+    assert.ok(publicIds.includes("sila"));
 
     // Every deprecated/hidden app is omitted from active registry & public directory and redirects cleanly
     for (const [oldId, targetId] of Object.entries(EXPECTED_DEPRECATED_MERGED)) {
