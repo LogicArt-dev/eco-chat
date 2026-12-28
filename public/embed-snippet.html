@@ -154,16 +154,16 @@
   </head>
   <body>
     <div class="wrap">
-      <h1>رفيق Rafeeq — كود التضمين العائم لـ 50+ تطبيق</h1>
+      <h1>رفيق Rafeeq — كود التضمين العائم لتطبيقات LogicArt</h1>
       <p>
         اختر التطبيق، ثم انسخ الكود وألصقه قبل <code>&lt;/body&gt;</code> في أي تطبيق ويب.
         يتم فتح الدردشة داخل لوحة سفلية (Bottom Sheet) متجاوبة بحدود Logic Cyan <code>#00E5FF</code>.
       </p>
 
       <div class="toolbar">
-        <button class="chip active" data-app="lulu" type="button">لؤلؤ (lulu)</button>
-        <button class="chip" data-app="sakina" type="button">سكينة (sakina)</button>
-        <button class="chip" data-app="hasem" type="button">حاسم (hasem)</button>
+        <button class="chip active" data-app="nasaq" type="button">نسق (nasaq)</button>
+        <button class="chip" data-app="bayan" type="button">بيان (bayan)</button>
+        <button class="chip" data-app="nsour" type="button">نسور (nsour)</button>
         <button class="chip" data-app="logicart" type="button">رفيق Rafeeq</button>
         <button class="copy-btn" id="copyBtn" type="button">نسخ الكود</button>
       </div>
@@ -178,7 +178,7 @@
     <div class="la-sheet-backdrop" id="laBackdrop" role="dialog" aria-modal="true" aria-label="رفيق Rafeeq">
       <div class="la-sheet">
         <div class="la-sheet-bar">
-          <span id="laTitle">رفيق Rafeeq · lulu</span>
+          <span id="laTitle">رفيق Rafeeq · nasaq</span>
           <button class="la-sheet-close" id="laClose" type="button">إغلاق</button>
         </div>
         <iframe
@@ -193,7 +193,7 @@
 
     <script>
       const BASE = "https://eco-chat.logicart.workers.dev";
-      let currentApp = "lulu";
+      let currentApp = "nasaq";
 
       function buildSnippet(app) {
         return `<!-- رفيق Rafeeq Floating Chat (${app}) -->

@@ -68,9 +68,44 @@ function withSharedProtocols(prompt: string): string {
   return `${prompt.trim()}\n\n${SHARED_SYSTEM_PROTOCOLS}`;
 }
 
+export const PUBLIC_WHITELIST: ReadonlySet<string> = new Set([
+  "rafeeq",
+  "logicart",
+  "default",
+  "home",
+  "bari",
+  "bayan",
+  "nasaq",
+  "afya",
+  "nabd",
+  "hisn",
+  "daleel",
+  "atheer",
+  "midan",
+  "reesha",
+  "dar",
+  "wejha",
+  "rawy",
+  "siraaj",
+  "sama",
+  "sawn",
+  "mizan",
+  "burhaan",
+  "mirsal",
+  "sigha",
+  "wiam",
+  "zad",
+  "souq",
+  "lazza",
+  "nsour",
+  "wafra",
+  "rawnaq",
+  "sila",
+]);
+
 /**
  * Built-in defaults merged with runtime /apps.json on load.
- * New host apps (50+) can be added directly in public/apps.json without rebuilding.
+ * Whitelist-only: keeps only official LogicArt public apps.
  */
 export const APP_CONFIG: AppsRegistry = {
   logicart: {
@@ -85,49 +120,6 @@ export const APP_CONFIG: AppsRegistry = {
       "اقترح خطة لتنظيم وقتي ومهامي اليومية",
       "ساعدني في صياغة رسالة احترافية واضحة",
       "أعطني أفكاراً إبداعية لمشروع تقني جديد",
-    ],
-  },
-  lulu: {
-    name: "لؤلؤ",
-    welcome: "أهلاً بك في لؤلؤ! اسألني عن أي لعبة أو تحتاج مساعدة؟",
-    systemPrompt: withSharedProtocols(
-      "أنت مساعد ودود ومرح داخل تطبيق ألعاب اسمه لؤلؤ. تساعد المستخدم في شرح قواعد الألعاب، اقتراح ألعاب مناسبة، وأفكار للاستمتاع. أجب بالعربية بأسلوب خفيف ومشجع ومختصر."
-    ),
-    accent: "#00E5FF",
-    suggestions: [
-      "اقترح لي لعبة ذكاء سريعة وممتعة",
-      "اشرح لي قواعد الشطرنج للمبتدئين",
-      "أعطني أفكاراً لألعاب جماعية للعائلة",
-    ],
-  },
-  sakina: {
-    name: "سكينة",
-    welcome: "السلام عليكم ورحمة الله. كيف أساعدك في تطبيق سكينة؟",
-    systemPrompt: withSharedProtocols(
-      "أنت مساعد إسلامي متحفظ ومحترم جداً داخل تطبيق سكينة (قرآن كريم، أذكار، قبلة، مؤذن). التزم بالأدب الشرعي. لا تختلق آيات قرآنية ولا أحاديث نبوية مطلقاً. إذا لم تكن متأكداً من نص أو مصدر فاعتذر بوضوح. في المسائل الفقهية اذكر أنك لست مفتياً واختم بـ: (والله أعلم، وراجع مع شيخ متخصص)."
-    ),
-    accent: "#00E5FF",
-    suggestions: [
-      "ما هي أذكار الصباح الأساسية الموثقة؟",
-      "ساعدني في وضع خطة ميسّرة لختم القرآن",
-      "ما فضل المحافظة على الصلاة في وقتها؟",
-    ],
-  },
-  hasem: {
-    name: "حاسم",
-    visibility: "public",
-    built: true,
-    status: "live",
-    url: "https://hasem.logicart.workers.dev",
-    welcome: "أهلاً بك في حاسم! اسألني عن المباريات والبطولات.",
-    systemPrompt: withSharedProtocols(
-      "أنت مساعد رياضي دقيق وموضوعي داخل تطبيق حاسم لنتائج المباريات. أجب بإيجاز ووضوح. إذا سُئلت عن نتائج مباريات حديثة جداً قد لا تتوفر في معرفتك، وضّح ذلك بصراحة ولا تختلق نتائج أو أهدافاً."
-    ),
-    accent: "#FF2DAA",
-    suggestions: [
-      "اشرح لي قاعدة التسلل في كرة القدم بإيجاز",
-      "ما الفرق بين خطة 4-3-3 و 4-2-3-1؟",
-      "كيف يُحسب نظام النقاط في دور المجموعات؟",
     ],
   },
   default: {
@@ -148,7 +140,7 @@ export const FALLBACK_APP_ID = "default";
 export const DEFAULT_ACCENT = "#00E5FF";
 
 function isSafeAppId(id: string): boolean {
-  return Boolean(id) && !UNSAFE_KEYS.has(id);
+  return Boolean(id) && !UNSAFE_KEYS.has(id) && PUBLIC_WHITELIST.has(id);
 }
 
 function normalizeAppEntry(raw: unknown, existing?: AppConfig, id?: string): AppConfig | null {
@@ -243,7 +235,7 @@ function unwrapAppsContainer(raw: unknown): unknown {
 
 /**
  * Safely merges a parsed /apps.json payload (versioned `{ apps: {...} }`, map, or array)
- * onto the built-in registry. Disabled or deprecated entries are skipped from the active registry.
+ * onto the built-in registry using strict PUBLIC_WHITELIST filtering.
  */
 export function mergeAppsRegistry(base: AppsRegistry, raw: unknown): AppsRegistry {
   const merged: AppsRegistry = { ...base };
@@ -256,6 +248,12 @@ export function mergeAppsRegistry(base: AppsRegistry, raw: unknown): AppsRegistr
       if (rec.disabled === true || rec.deprecated === true) {
         delete merged[id];
         return;
+      }
+      // Strip mergedInto if its target is not in PUBLIC_WHITELIST
+      if (typeof rec.mergedInto === "string" && !PUBLIC_WHITELIST.has(rec.mergedInto.trim())) {
+        const sanitized = { ...rec };
+        delete sanitized.mergedInto;
+        value = sanitized;
       }
     }
     const existing = Object.prototype.hasOwnProperty.call(merged, id) ? merged[id] : undefined;

@@ -136,7 +136,7 @@
 
       document.getElementById("btnCleanup").addEventListener("click", () => {
         const id = LogicArtBus.emit({
-          to: "lamsa",
+          to: "nabd",
           type: "cleanup.request",
           requiresConfirm: true,
           payload: { sizeMB: 240, paths: ["/cache/tmp"] }

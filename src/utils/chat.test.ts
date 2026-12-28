@@ -33,7 +33,7 @@ test("parseUrlParams defaults to logicart, falls back unknown to default, and pa
     true
   );
 
-  for (const id of ["logicart", "lulu", "sakina", "hasem", "default"]) {
+  for (const id of ["logicart", "default"]) {
     const res = parseUrlParams(`?app=${id}`);
     assert.equal(res.appStatus, "valid");
     assert.equal(res.appId, id);
@@ -49,7 +49,7 @@ test("parseUrlParams defaults to logicart, falls back unknown to default, and pa
   assert.equal(resolveAppId("constructor"), "logicart");
 });
 
-test("mergeAppsRegistry merges runtime /apps.json entries, supports 50+ apps, and blocks unsafe keys", () => {
+test("mergeAppsRegistry merges whitelisted runtime /apps.json entries and blocks non-whitelisted or unsafe keys", () => {
   const merged = mergeAppsRegistry(APP_CONFIG, [
     {
       id: "logicart",
@@ -59,11 +59,17 @@ test("mergeAppsRegistry merges runtime /apps.json entries, supports 50+ apps, an
       accent: "#00E5FF",
     },
     {
-      id: "noor-51",
-      name: "نور",
-      welcome: "مرحباً بك في تطبيق نور!",
-      systemPrompt: "أنت مساعد تطبيق نور التعليمي.",
+      id: "bayan",
+      name: "بيان",
+      welcome: "مرحباً بك في تطبيق بيان!",
+      systemPrompt: "أنت مساعد تطبيق بيان للترجمة.",
       accent: "#7C3AED",
+    },
+    {
+      id: "unlisted-demo-app",
+      name: "تطبيق غير مدرج",
+      welcome: "blocked",
+      systemPrompt: "blocked",
     },
     {
       id: "__proto__",
@@ -73,29 +79,30 @@ test("mergeAppsRegistry merges runtime /apps.json entries, supports 50+ apps, an
     },
   ]);
 
-  assert.equal(Object.prototype.hasOwnProperty.call(merged, "noor-51"), true);
-  assert.equal(merged["noor-51"].name, "نور");
+  assert.equal(Object.prototype.hasOwnProperty.call(merged, "bayan"), true);
+  assert.equal(merged.bayan.name, "بيان");
   assert.equal(Array.isArray(merged.logicart.suggestions), true);
+  assert.equal(Object.prototype.hasOwnProperty.call(merged, "unlisted-demo-app"), false);
   assert.equal(Object.prototype.hasOwnProperty.call(merged, "__proto__"), false);
 
-  const parsed = parseUrlParams("?app=noor-51&embed=1", merged);
+  const parsed = parseUrlParams("?app=bayan&embed=1", merged);
   assert.equal(parsed.appStatus, "valid");
-  assert.equal(parsed.appId, "noor-51");
+  assert.equal(parsed.appId, "bayan");
   assert.equal(parsed.embed, true);
 
-  const payload = buildGatewayPayload("noor-51", [{ id: "1", role: "user", content: "مرحباً" }], merged);
-  assert.equal(payload.appId, "noor-51");
-  assert.equal(payload.systemPrompt, "أنت مساعد تطبيق نور التعليمي.");
+  const payload = buildGatewayPayload("bayan", [{ id: "1", role: "user", content: "مرحباً" }], merged);
+  assert.equal(payload.appId, "bayan");
+  assert.equal(payload.systemPrompt, "أنت مساعد تطبيق بيان للترجمة.");
 });
 
 test("session index and storage keys follow logicart_chat_<id> convention", () => {
   assert.equal(getSessionStorageKey("abc-123"), "logicart_chat_abc-123");
-  const s1 = createSessionMeta("lulu", "ألعاب", 100, "id-1");
-  const s2 = createSessionMeta("sakina", "أذكار الصباح", 200, "id-2");
+  const s1 = createSessionMeta("nasaq", "مهام اليوم", 100, "id-1");
+  const s2 = createSessionMeta("bayan", "ترجمة نص", 200, "id-2");
   const parsed = parseSessionsIndex(JSON.stringify([s1, s2, { invalid: true }]));
   assert.equal(parsed.length, 2);
   assert.equal(parsed[0].id, "id-2");
-  assert.equal(filterSessions(parsed, "أذكار").length, 1);
+  assert.equal(filterSessions(parsed, "ترجمة").length, 1);
   assert.equal(deriveChatTitle("   مرحباً   بكم في  تجربة   جديدة  "), "مرحباً بكم في تجربة جديدة");
 });
 
@@ -118,9 +125,9 @@ test("buildGatewayPayload sends last 20 messages and falls back unknown appId to
     latencyMs: 120,
   }));
 
-  const payload = buildGatewayPayload("hasem", history);
-  assert.equal(payload.appId, "hasem");
-  assert.equal(payload.systemPrompt, APP_CONFIG.hasem.systemPrompt);
+  const payload = buildGatewayPayload("logicart", history);
+  assert.equal(payload.appId, "logicart");
+  assert.equal(payload.systemPrompt, APP_CONFIG.logicart.systemPrompt);
   assert.equal(payload.messages.length, 20);
   assert.deepEqual(payload.messages[0], { role: "user", content: "hello 10" });
   assert.equal("provider" in payload.messages[0], false);

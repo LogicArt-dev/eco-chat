@@ -3,6 +3,7 @@ import {
   APP_CONFIG,
   DEFAULT_APP_ID,
   FALLBACK_APP_ID,
+  PUBLIC_WHITELIST,
   getCachedAppsRegistry,
   loadAppsRegistry,
   mergeAppsRegistry,
@@ -92,7 +93,7 @@ function extractAppsMeta(raw: unknown, fallbackCount: number): AppsRegistryMeta 
 
   if (!source) return meta;
 
-  const keys = Object.keys(source).filter(isSafeKey);
+  const keys = Object.keys(source).filter((k) => isSafeKey(k) && PUBLIC_WHITELIST.has(k));
   meta.count = keys.length;
 
   for (const id of keys) {
@@ -114,7 +115,8 @@ function extractAppsMeta(raw: unknown, fallbackCount: number): AppsRegistryMeta 
     if (
       (e.status === "merged" || e.deprecated === true || e.mergedInto) &&
       typeof e.mergedInto === "string" &&
-      isSafeKey(e.mergedInto.trim())
+      isSafeKey(e.mergedInto.trim()) &&
+      PUBLIC_WHITELIST.has(e.mergedInto.trim())
     ) {
       meta.mergedApps[id] = e.mergedInto.trim();
     }
@@ -131,7 +133,7 @@ export function resolveCanonicalAppId(
   registry: AppsRegistry
 ): string | null {
   const trimmed = (rawId ?? "").trim();
-  if (!trimmed || !isSafeKey(trimmed)) return null;
+  if (!trimmed || !isSafeKey(trimmed) || !PUBLIC_WHITELIST.has(trimmed)) return null;
   // Always map "logicart" and "rafeeq" to the official Rafeeq assistant config when loaded
   if (trimmed === "logicart" || trimmed === "rafeeq") {
     if (hasKey(registry, "rafeeq")) return "rafeeq";
@@ -139,14 +141,16 @@ export function resolveCanonicalAppId(
   }
   if (hasKey(registry, trimmed)) return trimmed;
   const aliasTarget = APP_ALIASES[trimmed];
-  if (aliasTarget && hasKey(registry, aliasTarget)) return aliasTarget;
+  if (aliasTarget && PUBLIC_WHITELIST.has(aliasTarget) && hasKey(registry, aliasTarget)) {
+    return aliasTarget;
+  }
   return null;
 }
 
 /**
- * Returns only public, active apps suitable for any public directory UI inside eco-chat.
+ * Returns only whitelisted public, active apps suitable for any public directory UI inside eco-chat.
  * Excludes private/personal, hidden, disabled, deprecated, merged, internal fallback ("default"),
- * and duplicate alias entries.
+ * non-whitelisted IDs, and duplicate alias entries.
  */
 export function getPublicApps(
   registry: AppsRegistry = getLoadedAppsRegistry()
@@ -156,6 +160,7 @@ export function getPublicApps(
 
   for (const [key, app] of Object.entries(registry)) {
     if (key === FALLBACK_APP_ID) continue;
+    if (!PUBLIC_WHITELIST.has(key)) continue;
     if (key in APP_ALIASES && hasKey(registry, APP_ALIASES[key])) continue;
     if (
       app.visibility === "private" ||
@@ -168,6 +173,7 @@ export function getPublicApps(
       continue;
     }
     const dedupeKey = app.id || key;
+    if (!PUBLIC_WHITELIST.has(dedupeKey)) continue;
     if (seenIds.has(dedupeKey)) continue;
     seenIds.add(dedupeKey);
     results.push(app);
@@ -237,13 +243,11 @@ export function resetAppsLoaderCache(): void {
 }
 
 /**
- * Resolves the AppConfig for any requested ?app=<id> using the merged registry:
+ * Resolves the AppConfig for any requested ?app=<id> using the merged whitelist-only registry:
  * - Empty id -> defaults to "rafeeq" (or "logicart")
  * - "logicart" or "rafeeq" -> official Rafeeq assistant config
- * - Merged app (e.g. "lamma" -> "lulu") -> resolves to target with status: "merged"
- * - Disabled app without merge target -> falls back to "default" with status: "unknown"
- * - Private app (e.g. "wanas", "lamha", "laqta") -> allowed on direct ?app=<id>
- * - Unknown id -> falls back to "default" with status: "unknown"
+ * - Merged whitelisted app -> resolves to whitelisted target with status: "merged"
+ * - Unknown or non-whitelisted id -> falls back to "default" with status: "unknown"
  */
 export function resolveAppConfig(
   appId: string | null | undefined,
@@ -268,6 +272,7 @@ export function resolveAppConfig(
 
   if (
     isSafeKey(trimmed) &&
+    PUBLIC_WHITELIST.has(trimmed) &&
     Object.prototype.hasOwnProperty.call(redirects, trimmed)
   ) {
     const targetId = redirects[trimmed];

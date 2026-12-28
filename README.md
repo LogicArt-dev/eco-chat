@@ -11,7 +11,7 @@ The official standalone **رفيق Rafeeq** Progressive Web App and Capacitor An
 
 | Parameter | Values | Default | Behavior |
 | --- | --- | --- | --- |
-| `app` | `logicart`, `lulu`, `sakina`, `hasem`, `default` | `logicart` | Defaults to **رفيق Rafeeq** when omitted. Unknown values fall back to `logicart` with a subtle notice. |
+| `app` | `logicart`, `rafeeq`, `bayan`, `nasaq`, `nsour`, `default` | `logicart` | Defaults to **رفيق Rafeeq** when omitted. Unknown values fall back to `default` with a subtle notice. |
 | `lang` | `ar`, `en` | `ar` | Language & direction (`rtl` for `ar`, `ltr` for `en`). |
 
 ## Gateway Contract
@@ -42,12 +42,12 @@ npm run build
 - **Capacitor Sync**: `npm run cap:sync`
 - **GitHub Actions APK**: `.github/workflows/android-apk.yml` builds an unsigned `app-debug.apk` on every push to `main` and manual dispatch (zero signing secrets required).
 
-## Floating Embed Snippet (50+ Apps)
+## Floating Embed Snippet (Public LogicArt Apps)
 
 Open `/embed-snippet.html` for a live preview and ready-to-copy floating action button (`bot-avatar.svg`, `#00E5FF` Logic Cyan border) + responsive bottom-sheet iframe pointing to:
 
 ```text
-https://eco-chat.logicart.workers.dev/?app=lulu|sakina|hasem&theme=dark&lang=ar
+https://eco-chat.logicart.workers.dev/?app=nasaq|bayan|nsour&theme=dark&lang=ar
 ```
 
 ## Deploy to Cloudflare Workers & Pages

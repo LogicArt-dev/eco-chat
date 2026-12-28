@@ -15,7 +15,7 @@ https://eco-gateway.logicart.workers.dev
 ## Transport & Routing Architecture
 
 1. **Cross-Origin Durable Object Relay (Primary for different subdomains/origins)**
-   - Apps on separate origins (e.g. `bari.logicart.workers.dev` ↔ `lamsa.logicart.workers.dev`) **always** communicate through `GATEWAY`:
+   - Apps on separate origins (e.g. `bari.logicart.workers.dev` ↔ `nabd.logicart.workers.dev`) **always** communicate through `GATEWAY`:
      - `POST /bus/announce` — registers `{ app, name, capabilities, listensTo, origin, ts }` on `bus.init(manifest)` and `bus.announce()`.
      - `POST /bus/relay` — delivers cross-origin, unknown-target, and broadcast (`"*"`) envelopes.
      - `GET /bus/poll?app=<id>&since=<lastTs>&_t=<random>` — polls every **2000ms**; pauses when `document.hidden` is `true`, polls immediately and resets the interval when visible again.
@@ -38,7 +38,7 @@ https://eco-gateway.logicart.workers.dev
 {
   "id": "uuid-or-unique-id",
   "from": "bari",
-  "to": "lamsa",
+  "to": "nabd",
   "type": "cleanup.request",
   "payload": {},
   "requiresConfirm": true,
@@ -73,14 +73,14 @@ https://eco-gateway.logicart.workers.dev
 | `bus.error` | `target -> sender` | `{ replyTo, code, message }` |
 | `confirm.request` | `target -> source & local UI` | `{ intentId, targetType, from, to, payload }` |
 
-## Full Cleanup Handshake Sequence (`bari` ↔ `lamsa`)
+## Full Cleanup Handshake Sequence (`bari` ↔ `nabd`)
 
 ```text
-bari.logicart.workers.dev              eco-gateway (DO)              lamsa.logicart.workers.dev
+bari.logicart.workers.dev              eco-gateway (DO)              nabd.logicart.workers.dev
          |                                     |                                 |
          |-- POST /bus/relay ----------------->|                                 |
          |   cleanup.request (requiresConfirm) |                                 |
-         |                                     |<-- GET /bus/poll?app=lamsa -----|
+         |                                     |<-- GET /bus/poll?app=nabd ------|
          |                                     |--- cleanup.request ------------>|
          |                                     |                                 | [User approves/declines]
          |                                     |<-- POST /bus/confirm -----------|
@@ -98,27 +98,27 @@ bari.logicart.workers.dev              eco-gateway (DO)              lamsa.logic
 
 Step-by-step:
 
-1. **Bari** emits `cleanup.request` to `"lamsa"` with `requiresConfirm: true` and `{ sizeMB, paths }`.
-2. **Lamsa** receives it via `/bus/poll` (or `BroadcastChannel`/`postMessage` when same-origin/embedded).
-   - If Lamsa listens to `confirm.request`, the SDK holds `cleanup.request` until `bus.confirm(intentId, true)` is called.
-   - If Lamsa listens directly to `cleanup.request`, the handler receives `(payload, env)` and **must** call `bus.confirm(env.id, true | false)` before acting.
+1. **Bari** emits `cleanup.request` to `"nabd"` with `requiresConfirm: true` and `{ sizeMB, paths }`.
+2. **Nabd** receives it via `/bus/poll` (or `BroadcastChannel`/`postMessage` when same-origin/embedded).
+   - If Nabd listens to `confirm.request`, the SDK holds `cleanup.request` until `bus.confirm(intentId, true)` is called.
+   - If Nabd listens directly to `cleanup.request`, the handler receives `(payload, env)` and **must** call `bus.confirm(env.id, true | false)` before acting.
 3. Calling `bus.confirm(id, true | false)` executes **both**:
    - `POST /bus/confirm` with `{ intentId: id, confirmed, from: appId, to, ts }`.
    - Relay (and local) event `bus.confirm` sent to the source app (`bari`) with `{ intentId, replyTo: intentId, confirmed, from: appId }`.
 4. **Bari** receives `bus.confirm` via `bus.on("bus.confirm", ...)` (or resolves/rejects `bus.request()`).
-5. When `confirmed === true`, **Lamsa** runs the cleanup and emits `cleanup.done` back to `"bari"` with `{ freedMB, paths }`.
-6. If `confirmed === false`, **Lamsa** skips cleanup; **Bari** receives `bus.confirm` with `confirmed: false` (and `bus.request()` rejects with `code: "denied"`). Confirmation waits **do not auto-expire** in the receiving app—the receiving app's UI controls when the user confirms or declines.
+5. When `confirmed === true`, **Nabd** runs the cleanup and emits `cleanup.done` back to `"bari"` with `{ freedMB, paths }`.
+6. If `confirmed === false`, **Nabd** skips cleanup; **Bari** receives `bus.confirm` with `confirmed: false` (and `bus.request()` rejects with `code: "denied"`). Confirmation waits **do not auto-expire** in the receiving app—the receiving app's UI controls when the user confirms or declines.
 
 ## Deep-Link Flow (`?from=<app>&intent=<id>`)
 
-When a sender opens a target app directly via URL (for example, `bari` launches `https://lamsa.logicart.workers.dev/?from=bari&intent=<id>`):
+When a sender opens a target app directly via URL (for example, `bari` launches `https://nabd.logicart.workers.dev/?from=bari&intent=<id>`):
 
 ```text
-bari.logicart.workers.dev              eco-gateway (DO)              lamsa.logicart.workers.dev/?from=bari&intent=<id>
+bari.logicart.workers.dev              eco-gateway (DO)              nabd.logicart.workers.dev/?from=bari&intent=<id>
          |                                     |                                 |
          |-- POST /bus/relay ----------------->|                                 |
          |   cleanup.request (id = <id>)       |                                 |
-         |-- opens lamsa/?from=bari&intent=<id> -------------------------------->|
+         |-- opens nabd/?from=bari&intent=<id> --------------------------------->|
          |                                     |                                 | [bus.init() parses ?intent=<id>]
          |                                     |<-- GET /bus/intent?id=<id> -----|
          |                                     |--- intent object -------------->|
@@ -135,10 +135,10 @@ bari.logicart.workers.dev              eco-gateway (DO)              lamsa.logic
          |--- bus.confirm + cleanup.done       |                                 |
 ```
 
-1. **Bari** emits `cleanup.request` (obtaining `intentId`) and opens `https://lamsa.logicart.workers.dev/?from=bari&intent=<id>`.
-2. On `bus.init(manifest)`, **Lamsa** detects `?intent=<id>` (and optional `?from=`), immediately calls `bus.fetchIntent(id)` against `GET /bus/intent?id=<id>`, and keeps polling `/bus/poll` every 2000ms for any new intents.
-3. If the intent is found, **Lamsa** dispatches it directly to `bus.on("cleanup.request", ...)` listeners **even if it was already delivered or polled** earlier, storing it in `pendingConfirms` without auto-expiring.
-4. Once the user acts in Lamsa's UI, **Lamsa** calls `bus.confirm(id, true | false)` (POSTs `/bus/confirm` and relays `bus.confirm` back to `bari`) and, if approved, executes cleanup and emits `cleanup.done` to `bari`.
+1. **Bari** emits `cleanup.request` (obtaining `intentId`) and opens `https://nabd.logicart.workers.dev/?from=bari&intent=<id>`.
+2. On `bus.init(manifest)`, **Nabd** detects `?intent=<id>` (and optional `?from=`), immediately calls `bus.fetchIntent(id)` against `GET /bus/intent?id=<id>`, and keeps polling `/bus/poll` every 2000ms for any new intents.
+3. If the intent is found, **Nabd** dispatches it directly to `bus.on("cleanup.request", ...)` listeners **even if it was already delivered or polled** earlier, storing it in `pendingConfirms` without auto-expiring.
+4. Once the user acts in Nabd's UI, **Nabd** calls `bus.confirm(id, true | false)` (POSTs `/bus/confirm` and relays `bus.confirm` back to `bari`) and, if approved, executes cleanup and emits `cleanup.done` to `bari`.
 
 ## PostMessage & Iframe Bridge Notes
 
@@ -164,21 +164,21 @@ bari.logicart.workers.dev              eco-gateway (DO)              lamsa.logic
 
 ## Standard Intent Catalog
 
-### Bari ↔ Lamsa (Storage & Cleanup)
+### Bari ↔ Nabd (Storage & Cleanup)
 
 | From | To | Type | Payload |
 | --- | --- | --- | --- |
-| `bari` | `lamsa` | `cleanup.request` | `{ sizeMB, paths }` |
-| `lamsa` | `bari` | `bus.confirm` | `{ intentId, replyTo, confirmed, from }` |
-| `lamsa` | `bari` | `cleanup.done` | `{ freedMB, paths }` |
-| `bari` | `lamsa` | `storage.stats.request` | `{}` |
-| `lamsa` | `bari` | `storage.stats.response` | `{ totalMB, tempMB, freeMB }` |
+| `bari` | `nabd` | `cleanup.request` | `{ sizeMB, paths }` |
+| `nabd` | `bari` | `bus.confirm` | `{ intentId, replyTo, confirmed, from }` |
+| `nabd` | `bari` | `cleanup.done` | `{ freedMB, paths }` |
+| `bari` | `nabd` | `storage.stats.request` | `{}` |
+| `nabd` | `bari` | `storage.stats.response` | `{ totalMB, tempMB, freeMB }` |
 
-### Wamda ↔ Nasaq ↔ Mawqiz (Notes, Missions & Reminders)
+### Nasaq ↔ Dar (Notes, Missions & Reminders)
 
 | From | To | Type | Payload |
 | --- | --- | --- | --- |
-| `wamda` | `nasaq` | `note.toMission` | `{ noteId, title, date, time, notes }` |
-| `nasaq` | `wamda` | `mission.created` | `{ missionId, noteId, date, time }` |
-| `nasaq` | `mawqiz` | `mission.reminder.create` | `{ missionId, title, whenISO }` |
-| `mawqiz` | `nasaq` | `reminder.created` | `{ reminderId, missionId, whenISO }` |
+| `nasaq` | `dar` | `note.toMission` | `{ noteId, title, date, time, notes }` |
+| `dar` | `nasaq` | `mission.created` | `{ missionId, noteId, date, time }` |
+| `nasaq` | `dar` | `mission.reminder.create` | `{ missionId, title, whenISO }` |
+| `dar` | `nasaq` | `reminder.created` | `{ reminderId, missionId, whenISO }` |

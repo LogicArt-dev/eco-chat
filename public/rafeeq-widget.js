@@ -1,7 +1,7 @@
 /**
  * رفيق Rafeeq — Embeddable Floating Chat Widget (Shadow DOM)
  * Usage:
- *   <script src="https://eco-chat.logicart.workers.dev/rafeeq-widget.js" data-app="lulu" data-lang="ar" defer></script>
+ *   <script src="https://eco-chat.logicart.workers.dev/rafeeq-widget.js" data-app="logicart" data-lang="ar" defer></script>
  */
 (() => {
   if (typeof window === "undefined" || typeof document === "undefined") return;

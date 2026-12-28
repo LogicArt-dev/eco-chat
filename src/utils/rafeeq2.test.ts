@@ -288,7 +288,7 @@ test("error banner payload expands details for 400/413/503, handles all detail s
 });
 
 test("personality block and image analysis protocol injected into ALL apps without duplication", () => {
-  for (const id of ["logicart", "lulu", "sakina", "hasem", "default"]) {
+  for (const id of ["logicart", "default"]) {
     const sp = APP_CONFIG[id].systemPrompt;
     assert.ok(sp.includes("[الشخصية والنبرة — رفيق Rafeeq]"), `${id} missing personality block`);
     assert.ok(sp.includes("نبرهن، لا نعد."), `${id} missing golden rule`);

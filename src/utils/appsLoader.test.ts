@@ -2,43 +2,48 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { APP_CONFIG, mergeAppsRegistry } from "../appConfig";
+import { APP_CONFIG, PUBLIC_WHITELIST, mergeAppsRegistry } from "../appConfig";
 import { FEATURE_FLAGS } from "../config";
 import {
   getAppsRegistryMeta,
-  getMergedRedirects,
   getPublicApps,
   loadApps,
   resetAppsLoaderCache,
   resolveAppConfig,
 } from "../lib/appsLoader";
 
-const EXPECTED_DEPRECATED_MERGED: Record<string, string> = {
-  wamda: "nasaq",
-  mawqiz: "nasaq",
-  nafas: "afya",
-  lamsa: "nabd",
-  maladh: "hisn",
-  sabeel: "daleel",
-  rased: "daleel",
-  hams: "atheer",
-  ufuq: "atheer",
-  darb: "midan",
-  qurb: "midan",
-  tarf: "reesha",
-  sard: "reesha",
-  sada: "reesha",
-  athar: "reesha",
-  jawhar: "dar",
-  qiwam: "dar",
-  wasl: "wejha",
-  sahm: "wejha",
-  fikr: "rawy",
-  mojaz: "rawy",
-  lamma: "lulu",
-};
-
-const EXPECTED_PRIVATE = ["lamha", "laqta", "sayd", "sirr", "wanas"];
+const EXPECTED_PUBLIC_APP_ENTRIES = [
+  "rafeeq",
+  "home",
+  "bari",
+  "bayan",
+  "nasaq",
+  "afya",
+  "nabd",
+  "hisn",
+  "daleel",
+  "atheer",
+  "midan",
+  "reesha",
+  "dar",
+  "wejha",
+  "rawy",
+  "siraaj",
+  "sama",
+  "sawn",
+  "mizan",
+  "burhaan",
+  "mirsal",
+  "sigha",
+  "wiam",
+  "zad",
+  "souq",
+  "lazza",
+  "nsour",
+  "wafra",
+  "rawnaq",
+  "sila",
+];
 
 const EXPECTED_CORE_MERGED: Record<string, string> = {
   nasaq: "نسق — الملاحظات والمهام والتذكيرات",
@@ -54,12 +59,6 @@ const EXPECTED_CORE_MERGED: Record<string, string> = {
   rawy: "راوي — المعرفة والثقافة والأخبار",
 };
 
-const EXPECTED_STANDALONE_BUILT = [
-  "rafeeq", "bari", "sama", "rawnaq", "zad", "wafra", "lazza", "burhaan",
-  "sigha", "naqsh", "sawn", "mizan", "mirsal", "souq", "wiam", "nsour",
-  "home", "lulu", "sakina", "hasem", "bayan", "siraj",
-];
-
 function readAppsJson(): {
   version: number;
   updatedAt: string;
@@ -69,13 +68,20 @@ function readAppsJson(): {
   return JSON.parse(fs.readFileSync(filePath, "utf8"));
 }
 
-test("public/apps.json implements FINAL LogicArt OS merged architecture (61 entries: 34 public, 22 deprecated/hidden, 5 private)", () => {
+test("public/apps.json contains ONLY PUBLIC_WHITELIST entries (30 public apps)", () => {
   const data = readAppsJson();
-  assert.equal(data.version, 2);
-  assert.equal(Object.keys(data.apps).length, 61);
+  assert.equal(data.version, 3);
 
-  // Every app retains Rafeeq identity line
+  const ids = Object.keys(data.apps);
+  assert.equal(ids.length, 30);
+  assert.deepEqual([...ids].sort(), [...EXPECTED_PUBLIC_APP_ENTRIES].sort());
+
+  // Every key in apps.json must be in PUBLIC_WHITELIST, public, and carry Rafeeq identity line
   for (const [id, entry] of Object.entries(data.apps)) {
+    assert.ok(PUBLIC_WHITELIST.has(id), `${id} must be in PUBLIC_WHITELIST`);
+    assert.equal(entry.visibility, "public", `${id} must be public`);
+    assert.equal(entry.deprecated, undefined, `${id} must not have deprecated field`);
+    assert.equal(entry.disabled, undefined, `${id} must not have disabled field`);
     assert.ok(
       typeof entry.systemPrompt === "string" &&
         entry.systemPrompt.includes("أنت رفيق، المساعد الرسمي لشركة LogicArt"),
@@ -83,56 +89,34 @@ test("public/apps.json implements FINAL LogicArt OS merged architecture (61 entr
     );
   }
 
-  // 22 deprecated merged hidden apps
-  for (const [id, target] of Object.entries(EXPECTED_DEPRECATED_MERGED)) {
-    const e = data.apps[id];
-    assert.ok(e, `Missing deprecated app ${id}`);
-    assert.equal(e.deprecated, true, `${id} must be deprecated: true`);
-    assert.equal(e.disabled, true, `${id} must be disabled: true`);
-    assert.equal(e.visibility, "hidden", `${id} must be visibility: hidden`);
-    assert.equal(e.status, "merged", `${id} must be status: merged`);
-    assert.equal(e.mergedInto, target, `${id} mergedInto mismatch`);
-    assert.equal(e.built, false, `${id} must be built: false`);
-  }
-
-  // 5 private personal apps
-  for (const id of EXPECTED_PRIVATE) {
-    const e = data.apps[id];
-    assert.ok(e, `Missing private app ${id}`);
-    assert.equal(e.visibility, "private", `${id} must be visibility: private`);
-    assert.equal(e.personal, true, `${id} must be personal: true`);
-  }
-
-  // 11 core merged apps
+  // Core merged apps stay active and built
   for (const [id, nameAr] of Object.entries(EXPECTED_CORE_MERGED)) {
     const e = data.apps[id];
     assert.ok(e, `Missing core app ${id}`);
     assert.equal(e.nameAr, nameAr, `${id} nameAr mismatch`);
-    assert.equal(e.visibility, "public");
     assert.equal(e.built, true);
     assert.equal(e.status, "live");
     assert.equal(e.url, `https://${id}.logicart.workers.dev`);
   }
 
-  // Standalone public apps
-  for (const id of EXPECTED_STANDALONE_BUILT) {
+  // Live vs planned apps
+  for (const id of EXPECTED_PUBLIC_APP_ENTRIES) {
     const e = data.apps[id];
-    assert.equal(e.visibility, "public");
-    assert.equal(e.built, true);
-    assert.equal(e.status, "live");
-    const expectedUrl =
-      id === "rafeeq"
-        ? "https://eco-chat.logicart.workers.dev"
-        : `https://${id}.logicart.workers.dev`;
-    assert.equal(e.url, expectedUrl);
+    if (id === "sila") {
+      assert.equal(e.status, "planned");
+      assert.equal(e.built, false);
+    } else {
+      assert.equal(e.status, "live");
+      assert.equal(e.built, true);
+      const expectedUrl =
+        id === "rafeeq"
+          ? "https://eco-chat.logicart.workers.dev"
+          : `https://${id}.logicart.workers.dev`;
+      assert.equal(e.url, expectedUrl);
+    }
   }
-  assert.equal(data.apps.sila.visibility, "public");
-  assert.equal(data.apps.sila.status, "planned");
-  assert.equal(data.apps.sila.built, false);
 
-  // Safe mode rules preserved
-  assert.equal(data.apps.sakina.safeMode, "strict");
-  assert.ok(String(data.apps.sakina.systemPrompt).includes("والله أعلم، وراجع مع شيخ متخصص"));
+  // Safe mode rules preserved for kept apps
   assert.equal(data.apps.afya.safeMode, "medical");
   assert.ok(String(data.apps.afya.systemPrompt).includes("طبيب"));
   assert.equal(data.apps.hisn.safeMode, "strict_privacy");
@@ -141,11 +125,9 @@ test("public/apps.json implements FINAL LogicArt OS merged architecture (61 entr
   assert.ok(String(data.apps.zad.systemPrompt).includes("مستشار مالي"));
   assert.equal(data.apps.sawn.safeMode, "warning");
   assert.ok(String(data.apps.sawn.systemPrompt).includes("غير قانوني"));
-  assert.equal(data.apps.sirr.safeMode, "legal");
-  assert.ok(String(data.apps.sirr.systemPrompt).includes("القوانين المحلية"));
 });
 
-test("appsLoader resolves all deprecated apps to mergedInto targets and hides disabled/hidden/private from getPublicApps()", async () => {
+test("appsLoader enforces PUBLIC_WHITELIST and maps unknown apps cleanly to default", async () => {
   const data = readAppsJson();
   const originalFetch = globalThis.fetch;
   let capturedCacheMode: RequestCache | undefined;
@@ -164,54 +146,41 @@ test("appsLoader resolves all deprecated apps to mergedInto targets and hides di
     assert.equal(capturedCacheMode, "no-store");
 
     const meta = getAppsRegistryMeta();
-    assert.equal(meta.count, 61);
-    assert.equal(meta.deprecatedApps.length, 22);
-    assert.equal(meta.hiddenApps.length, 22);
-    assert.deepEqual([...meta.privateApps].sort(), EXPECTED_PRIVATE);
+    assert.equal(meta.count, 30);
 
-    const redirects = getMergedRedirects();
     const publicApps = getPublicApps(loaded);
     const publicIds = publicApps.map((a) => a.id).filter(Boolean) as string[];
-    assert.equal(publicIds.length, 34, `Expected 34 deduplicated active public apps, found ${publicIds.length}`);
-    assert.ok(publicIds.includes("hasem"));
+    assert.equal(publicIds.length, 30, `Expected 30 active public apps, found ${publicIds.length}`);
+    assert.ok(publicIds.includes("siraaj"));
     assert.ok(publicIds.includes("sila"));
-
-    // Every deprecated/hidden app is omitted from active registry & public directory and redirects cleanly
-    for (const [oldId, targetId] of Object.entries(EXPECTED_DEPRECATED_MERGED)) {
-      assert.equal(loaded[oldId], undefined, `${oldId} should be excluded from active registry`);
-      assert.ok(!publicIds.includes(oldId), `${oldId} must not appear in getPublicApps()`);
-
-      const resolved = resolveAppConfig(oldId, loaded, redirects);
-      assert.equal(resolved.status, "merged", `${oldId} should resolve with status merged`);
-      assert.equal(resolved.deprecated, true, `${oldId} should mark deprecated: true`);
-      assert.equal(resolved.appId, targetId, `${oldId} should redirect to ${targetId}`);
-      assert.equal(resolved.mergedInto, targetId);
-      assert.equal(resolved.config.nameAr, loaded[targetId].nameAr);
-    }
-
-    // Every private app is excluded from public directory, still allowed directly
-    for (const privId of EXPECTED_PRIVATE) {
-      assert.ok(!publicIds.includes(privId), `Private app ${privId} must not appear in getPublicApps()`);
-      const resolved = resolveAppConfig(privId, loaded, redirects);
-      assert.equal(resolved.status, "valid");
-      assert.equal(resolved.config.visibility, "private");
-    }
 
     // Both logicart and rafeeq resolve to official Rafeeq config
     assert.equal(resolveAppConfig("logicart", loaded).appId, "rafeeq");
     assert.equal(resolveAppConfig("rafeeq", loaded).appId, "rafeeq");
     assert.equal(resolveAppConfig("logicart", loaded).config.url, "https://eco-chat.logicart.workers.dev");
 
-    // Unknown app falls back to default
-    const unknown = resolveAppConfig("nonexistent-xyz", loaded, redirects);
+    // Unknown/unlisted app falls back to default
+    const unknown = resolveAppConfig("nonexistent-xyz", loaded);
     assert.equal(unknown.status, "unknown");
     assert.equal(unknown.appId, "default");
 
-    // mergeAppsRegistry skips deprecated entries
-    const directMerge = mergeAppsRegistry(APP_CONFIG, data);
-    assert.equal(directMerge.wamda, undefined);
-    assert.equal(directMerge.lamsa, undefined);
-    assert.equal(directMerge.hasem.built, true);
+    // mergeAppsRegistry filters out any non-whitelisted entry and keeps built-in logicart/default
+    const directMerge = mergeAppsRegistry(APP_CONFIG, {
+      apps: {
+        ...data.apps,
+        "unlisted-external-app": {
+          id: "unlisted-external-app",
+          nameAr: "تطبيق خارجي",
+          welcome: "blocked",
+          systemPrompt: "blocked",
+        },
+      },
+    });
+    assert.equal(directMerge["unlisted-external-app"], undefined);
+    assert.equal(Object.keys(APP_CONFIG).length, 2);
+    assert.ok(APP_CONFIG.logicart);
+    assert.ok(APP_CONFIG.default);
+    assert.equal(directMerge.siraaj.built, true);
   } finally {
     globalThis.fetch = originalFetch;
     resetAppsLoaderCache();
