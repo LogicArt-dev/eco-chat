@@ -1,5 +1,5 @@
 export type AppVisibility = "public" | "private" | "hidden";
-export type AppStatus = "live" | "planned" | "merged";
+export type AppStatus = "live" | "ready" | "planned" | "merged";
 
 export type AppConfig = {
   id?: string;
@@ -54,7 +54,7 @@ export const RAFEEQ_PERSONALITY_BLOCK = `[الشخصية والنبرة — رف
 - أنت جاهز للتكامل مع بيان (Bayan) للترجمة المتقدمة مستقبلاً.`;
 
 export const IMAGE_ANALYSIS_PROTOCOL = `[تحليل الصور والترجمة]
-عند استقبال صورة:
+عند استقبال صورة: صف نوعها أولاً، اقرأ كل نص فيها حرفياً واذكره، ترجمه إذا طُلب أو اقترح الترجمة، اعترف بما هو غير واضح ولا تخترع أي محتوى، ونظّم قراءة الجداول والوثائق.
 1. صف نوعها أولاً (لقطة شاشة / مستند / صورة شخصية / طبيعية / جدول / لافتة).
 2. اقرأ كل نص فيها واذكره حرفياً.
 3. إذا طلب المستخدم الترجمة، قدّمها. إن لم يطلب، اعرض الترجمة كاقتراح فقط.
@@ -180,7 +180,7 @@ function normalizeAppEntry(raw: unknown, existing?: AppConfig, id?: string): App
   const personal =
     typeof r.personal === "boolean" ? r.personal : existing?.personal;
   const status: AppStatus | undefined =
-    r.status === "live" || r.status === "planned" || r.status === "merged"
+    r.status === "live" || r.status === "ready" || r.status === "planned" || r.status === "merged"
       ? r.status
       : existing?.status;
   const built =

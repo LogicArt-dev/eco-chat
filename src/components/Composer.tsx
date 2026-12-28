@@ -18,7 +18,6 @@ import {
   formatMB,
   IMAGE_TOO_LARGE_AFTER_COMPRESS_AR,
   processUploadedFile,
-  UNSUPPORTED_IMAGE_FORMAT_AR,
   validateAttachment,
   type ChatAttachment,
 } from "../utils/attachments";
@@ -70,6 +69,7 @@ interface ComposerProps {
   onAddAttachments: (items: ChatAttachment[]) => void;
   onRemoveAttachment: (id: string) => void;
   onSubmit: () => void;
+  onStop?: () => void;
   onToast?: (message: string) => void;
   focusSignal?: number;
 }
@@ -102,6 +102,7 @@ export function Composer({
   onAddAttachments,
   onRemoveAttachment,
   onSubmit,
+  onStop,
   onToast,
   focusSignal = 0,
 }: ComposerProps) {
@@ -315,9 +316,7 @@ export function Composer({
         } catch (err) {
           const msg = err instanceof Error ? err.message : "تعذّر معالجة الملف.";
           setAttachError(msg);
-          if (msg === UNSUPPORTED_IMAGE_FORMAT_AR) {
-            onToast?.(UNSUPPORTED_IMAGE_FORMAT_AR);
-          }
+          onToast?.(msg);
         }
       }
       if (collected.length > 0) {
@@ -533,29 +532,49 @@ export function Composer({
           </button>
         )}
 
-        <button
-          type="submit"
-          className="send-btn"
-          disabled={!canSend}
-          aria-label={copy.send}
-          title={copy.send}
-        >
-          <svg
-            className="icon-send"
-            width="18"
-            height="18"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
+        {loading && onStop ? (
+          <button
+            type="button"
+            className="stop-btn"
+            onClick={onStop}
+            aria-label={copy.stopGeneration}
+            title={copy.stopGeneration}
           >
-            <path d="M22 2L11 13" />
-            <path d="M22 2l-7 20-4-9-9-4 20-7z" />
-          </svg>
-        </button>
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="currentColor"
+              aria-hidden="true"
+            >
+              <rect x="6" y="6" width="12" height="12" rx="2" />
+            </svg>
+          </button>
+        ) : (
+          <button
+            type="submit"
+            className="send-btn"
+            disabled={!canSend}
+            aria-label={copy.send}
+            title={copy.send}
+          >
+            <svg
+              className="icon-send"
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M22 2L11 13" />
+              <path d="M22 2l-7 20-4-9-9-4 20-7z" />
+            </svg>
+          </button>
+        )}
       </form>
       <p className="composer-hint">{copy.composerHint}</p>
     </footer>

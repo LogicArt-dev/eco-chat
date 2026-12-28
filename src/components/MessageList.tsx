@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
+import type { AppsRegistry } from "../appConfig";
 import type { UiCopy } from "../i18n";
 import type { StoredAttachmentPreview } from "../utils/attachments";
 import type { BrandMode, ChatMessage } from "../utils/chat";
+import { formatStreamingDisplayText } from "../utils/orchestrator";
 import { supportsSpeechSynthesis } from "../utils/speech";
 import { BotAvatar } from "./BotAvatar";
 import { MarkdownContent } from "./MarkdownContent";
@@ -12,6 +14,8 @@ interface MessageListProps {
   suggestions: string[];
   mode: BrandMode;
   messages: ChatMessage[];
+  streamingMessage?: ChatMessage | null;
+  registry?: AppsRegistry;
   loading: boolean;
   copy: UiCopy;
   speakingId: string | null;
@@ -42,6 +46,8 @@ export function MessageList({
   suggestions,
   mode,
   messages,
+  streamingMessage = null,
+  registry,
   loading,
   copy,
   speakingId,
@@ -53,9 +59,10 @@ export function MessageList({
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const canSpeak = supportsSpeechSynthesis();
+  const hasStreamingText = Boolean(streamingMessage && streamingMessage.content.length > 0);
 
   useEffect(() => {
-    if (messages.length === 0 && !loading) return;
+    if (messages.length === 0 && !loading && !hasStreamingText) return;
     const prefersReduced =
       typeof window !== "undefined" &&
       window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -63,7 +70,7 @@ export function MessageList({
       behavior: prefersReduced ? "auto" : "smooth",
       block: "end",
     });
-  }, [messages.length, loading]);
+  }, [messages.length, loading, hasStreamingText, streamingMessage?.content]);
 
   const lastAssistantIndex = (() => {
     for (let i = messages.length - 1; i >= 0; i--) {
@@ -84,7 +91,7 @@ export function MessageList({
     }
   };
 
-  const showWelcomeHero = messages.length === 0 && !loading;
+  const showWelcomeHero = messages.length === 0 && !loading && !hasStreamingText;
 
   return (
     <main className="messages-scroll" aria-label={copy.messageListLabel}>
@@ -177,13 +184,35 @@ export function MessageList({
 
             const isLastAssistant = index === lastAssistantIndex;
             const isSpeaking = speakingId === msg.id;
+            const displayContent = formatStreamingDisplayText(msg.content, registry);
+            const metaLabel = [
+              msg.provider && msg.provider !== "unknown" ? msg.provider : null,
+              msg.model && msg.model !== "unknown" ? msg.model : null,
+              typeof msg.latencyMs === "number" && msg.latencyMs > 0 ? `${msg.latencyMs}ms` : null,
+            ]
+              .filter(Boolean)
+              .join(" · ");
 
             return (
               <article key={msg.id} className="message-row message-row-assistant msg-enter">
                 <BotAvatar size={34} className="bot-avatar" decorative />
                 <div className="assistant-stack">
                   <div className="bubble bubble-assistant">
-                    <MarkdownContent content={msg.content} copy={copy} />
+                    {displayContent && <MarkdownContent content={displayContent} copy={copy} />}
+                    {msg.actions && msg.actions.length > 0 && (
+                      <div className="orchestrator-actions-row">
+                        {msg.actions.map((act) => (
+                          <div
+                            key={act.id}
+                            className={`orchestrator-action-badge ${act.status === "failed" ? "is-failed" : ""}`}
+                            role="status"
+                          >
+                            <span className="action-badge-dot" aria-hidden="true" />
+                            <span>تم إرسال الطلب إلى {act.appName}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div className="assistant-footer">
@@ -192,7 +221,7 @@ export function MessageList({
                         <button
                           type="button"
                           className={`msg-action-btn ${isSpeaking ? "is-speaking" : ""}`}
-                          onClick={() => onToggleSpeak(msg.id, msg.content)}
+                          onClick={() => onToggleSpeak(msg.id, displayContent || msg.content)}
                           aria-label={isSpeaking ? copy.stopSpeaking : copy.speakMessage}
                           aria-pressed={isSpeaking}
                           title={isSpeaking ? copy.stopSpeaking : copy.speakMessage}
@@ -204,7 +233,7 @@ export function MessageList({
                       <button
                         type="button"
                         className="msg-action-btn"
-                        onClick={() => void handleCopy(msg.id, msg.content)}
+                        onClick={() => void handleCopy(msg.id, displayContent || msg.content)}
                         aria-label={copy.copyMessage}
                       >
                         {copiedId === msg.id ? copy.copied : copy.copyMessage}
@@ -221,13 +250,42 @@ export function MessageList({
                         </button>
                       )}
                     </div>
+
+                    {metaLabel && (
+                      <span className="assistant-meta" dir="ltr">
+                        {metaLabel}
+                      </span>
+                    )}
                   </div>
                 </div>
               </article>
             );
           })}
 
-          {loading && (
+          {hasStreamingText && streamingMessage && (
+            <article key={streamingMessage.id} className="message-row message-row-assistant msg-enter">
+              <BotAvatar size={34} className="bot-avatar" decorative />
+              <div className="assistant-stack">
+                <div className="bubble bubble-assistant bubble-streaming">
+                  <MarkdownContent
+                    content={formatStreamingDisplayText(streamingMessage.content, registry)}
+                    copy={copy}
+                  />
+                </div>
+                {(streamingMessage.provider || streamingMessage.model) && (
+                  <div className="assistant-footer">
+                    <span className="assistant-meta" dir="ltr">
+                      {[streamingMessage.provider, streamingMessage.model]
+                        .filter((x) => Boolean(x) && x !== "unknown")
+                        .join(" · ")}
+                    </span>
+                  </div>
+                )}
+              </div>
+            </article>
+          )}
+
+          {loading && !hasStreamingText && (
             <div
               className="message-row message-row-assistant msg-enter"
               role="status"

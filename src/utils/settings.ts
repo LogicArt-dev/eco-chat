@@ -1,6 +1,7 @@
 import { IMAGE_ANALYSIS_PROTOCOL, RAFEEQ_PERSONALITY_BLOCK } from "../appConfig";
 import { SETTINGS_STORAGE_KEY } from "../config";
 import type { ChatErrorState } from "./chat";
+import { ORCHESTRATOR_ACTIONS_MAP_PROMPT } from "./orchestrator";
 
 export type Dialect = "ar-msr" | "ar-fusha" | "en";
 
@@ -180,6 +181,9 @@ export function composeSystemPrompt(options: {
     sections.push(CODE_MODE_STRONG_DIRECTIVE);
   }
   sections.push(ECOSYSTEM_KNOWLEDGE_PROMPT);
+  if (!base.includes("[[ACTION:")) {
+    sections.push(ORCHESTRATOR_ACTIONS_MAP_PROMPT);
+  }
   if (options.diagnosticsMode) {
     sections.push(DIAGNOSTICS_DIRECTIVE);
   }

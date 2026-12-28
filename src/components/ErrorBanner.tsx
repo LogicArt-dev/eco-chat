@@ -14,19 +14,15 @@ interface ErrorBannerProps {
 }
 
 function formatErrorDetailLine(item: GatewayErrorDetail): string {
-  if (item.stage && item.mime && item.reason) {
-    return `${item.stage} • ${item.mime} • ${item.reason}`;
-  }
-  if (item.field && item.reason) {
-    return `${item.field} • ${item.reason}`;
-  }
-  if (item.stage && item.reason) {
-    return `${item.stage} • ${item.reason}`;
-  }
-  const source = item.stage || item.provider || "unknown";
-  const parts = [source, item.httpStatus ? String(item.httpStatus) : "—"];
-  const text = item.message || item.reason || "";
-  if (text) parts.push(text);
+  const parts: string[] = [];
+  if (item.provider && item.provider !== "unknown") parts.push(item.provider);
+  if (item.stage) parts.push(item.stage);
+  if (item.field) parts.push(item.field);
+  if (item.mime) parts.push(item.mime);
+  if (item.httpStatus) parts.push(`HTTP ${item.httpStatus}`);
+  if (item.reason) parts.push(item.reason);
+  if (item.message) parts.push(item.message);
+  if (parts.length === 0) return "unknown";
   return parts.join(" • ");
 }
 

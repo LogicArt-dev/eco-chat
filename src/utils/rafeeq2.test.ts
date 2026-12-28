@@ -38,7 +38,19 @@ import {
   isRunnableLang,
   normalizeCodeLang,
 } from "./codeTools";
-import { buildGatewayPayload, parseGatewayErrorPayload } from "./chat";
+import {
+  buildGatewayPayload,
+  parseGatewayErrorPayload,
+  parseSseLine,
+  sendChatStreamRequest,
+} from "./chat";
+import {
+  dispatchBusAction,
+  formatActionBadgeText,
+  formatStreamingDisplayText,
+  ORCHESTRATOR_DIRECTIVE,
+  parseOrchestratorActions,
+} from "./orchestrator";
 import { APP_CONFIG } from "../appConfig";
 
 test("Egyptian dialect detection and resolution", () => {
@@ -343,3 +355,164 @@ test("code tools helpers & CSP-safe Web Worker JS sandbox", () => {
   const cssDoc = buildSandboxSrcDoc("css", ".demo-box { color: cyan; }");
   assert.ok(cssDoc.includes(".demo-box { color: cyan; }"));
 });
+
+test("composeSystemPrompt injects concise image protocol and orchestrator directive", () => {
+  const prompt = composeSystemPrompt({
+    basePrompt: "أنت مساعد تجريبي.",
+    dialect: "ar-fusha",
+  });
+  assert.ok(prompt.includes("عند استقبال صورة: صف نوعها أولاً"));
+  assert.ok(prompt.includes(ORCHESTRATOR_DIRECTIVE));
+  assert.ok(prompt.includes("nasaq -> note.toMission"));
+});
+
+test("parseSseLine parses meta, delta, done, error, comments, and [DONE]", () => {
+  assert.equal(parseSseLine(": keep-alive"), null);
+  assert.equal(parseSseLine(""), null);
+  assert.deepEqual(parseSseLine('data: {"type":"meta","provider":"gemini","model":"gemini-2.5-flash"}'), {
+    type: "meta",
+    provider: "gemini",
+    model: "gemini-2.5-flash",
+  });
+  assert.deepEqual(parseSseLine('data: {"type":"delta","text":"أهلاً "}'), {
+    type: "delta",
+    text: "أهلاً ",
+  });
+  assert.deepEqual(parseSseLine('data: {"type":"done","latencyMs":420}'), {
+    type: "done",
+    latencyMs: 420,
+  });
+  assert.deepEqual(parseSseLine("data: [DONE]"), { type: "stream_end" });
+});
+
+test("sendChatStreamRequest streams deltas, falls back to /chat pre-delta, and supports AbortController", async () => {
+  const originalFetch = globalThis.fetch;
+
+  // 1) Successful SSE stream
+  try {
+    const encoder = new TextEncoder();
+    const sseBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"type":"meta","provider":"gemini","model":"flash-2"}\n\n'));
+        controller.enqueue(encoder.encode('data: {"type":"delta","text":"مرحباً "}\n\n'));
+        controller.enqueue(encoder.encode('data: {"type":"delta","text":"بك"}\n\ndata: {"type":"done","latencyMs":310}\n\n'));
+        controller.close();
+      },
+    });
+    globalThis.fetch = (async () =>
+      new Response(sseBody, { status: 200, headers: { "Content-Type": "text/event-stream" } })) as typeof fetch;
+
+    const deltas: string[] = [];
+    let metaSeen: { provider: string; model: string } | null = null;
+    const res = await sendChatStreamRequest(
+      "rafeeq",
+      [{ id: "1", role: "user", content: "hi" }],
+      {
+        errorCopy: "err",
+        onMeta: (m) => {
+          metaSeen = m;
+        },
+        onDelta: (d) => deltas.push(d),
+      }
+    );
+    assert.equal(res.ok, true);
+    if (res.ok) {
+      assert.equal(res.data.reply, "مرحباً بك");
+      assert.equal(res.data.provider, "gemini");
+      assert.equal(res.data.model, "flash-2");
+      assert.equal(res.data.latencyMs, 310);
+    }
+    assert.deepEqual(metaSeen, { provider: "gemini", model: "flash-2" });
+    assert.deepEqual(deltas, ["مرحباً ", "بك"]);
+
+    // 2) Pre-delta 404 on /chat/stream automatically falls back to /chat
+    const calledUrls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      calledUrls.push(url);
+      if (url.endsWith("/chat/stream")) {
+        return new Response("Not found", { status: 404 });
+      }
+      return new Response(
+        JSON.stringify({ reply: "رد احتياطي", provider: "fallback", model: "m1", latencyMs: 90 }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as typeof fetch;
+
+    const fallbackRes = await sendChatStreamRequest(
+      "rafeeq",
+      [{ id: "2", role: "user", content: "test" }],
+      { errorCopy: "err" }
+    );
+    assert.equal(fallbackRes.ok, true);
+    if (fallbackRes.ok) {
+      assert.equal(fallbackRes.data.reply, "رد احتياطي");
+    }
+    assert.ok(calledUrls.some((u) => u.endsWith("/chat/stream")));
+    assert.ok(calledUrls.some((u) => u.endsWith("/chat")));
+
+    // 3) AbortController cleanly aborts mid-stream and preserves partialReply
+    const ac = new AbortController();
+    const abortStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"type":"delta","text":"بداية الرد"}\n\n'));
+        setTimeout(() => ac.abort(), 15);
+      },
+    });
+    globalThis.fetch = (async () =>
+      new Response(abortStream, { status: 200, headers: { "Content-Type": "text/event-stream" } })) as typeof fetch;
+
+    const abortRes = await sendChatStreamRequest(
+      "rafeeq",
+      [{ id: "3", role: "user", content: "abort" }],
+      { errorCopy: "err", signal: ac.signal }
+    );
+    assert.equal(abortRes.ok, false);
+    assert.equal(abortRes.aborted, true);
+    assert.equal(abortRes.partialReply, "بداية الرد");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("orchestrator parses [[ACTION]], strips non-whitelisted apps, formats streaming text, and relays via Bus", async () => {
+  const rawReply = [
+    "تم تجهيز المهمة.",
+    '[[ACTION: to=nasaq type=note.toMission payload={"title":"مراجعة العقد","due":"غداً"}]]',
+    '[[ACTION: to=private_blocked type=secret.op payload={"x":1}]]',
+  ].join("\n");
+
+  const parsed = parseOrchestratorActions(rawReply);
+  assert.equal(parsed.actions.length, 1);
+  assert.equal(parsed.actions[0].to, "nasaq");
+  assert.equal(parsed.actions[0].type, "note.toMission");
+  assert.deepEqual(parsed.actions[0].payload, { title: "مراجعة العقد", due: "غداً" });
+  assert.equal(parsed.cleanedText, "تم تجهيز المهمة.");
+  assert.equal(formatActionBadgeText("nasaq"), "تم إرسال الطلب إلى نسق");
+
+  // Streaming display hides incomplete [[ACTION: tag and replaces completed ones cleanly
+  const midStream = formatStreamingDisplayText(
+    'أرسلت المهمة.\n[[ACTION: to=nasaq type=note.toMission payload={"a":1}]]\n[[ACTION: to=dar type=light.on'
+  );
+  assert.ok(midStream.includes("✓ تم إرسال الطلب إلى نسق"));
+  assert.equal(midStream.includes("[[ACTION:"), false);
+
+  // Relay fallback test when window.LogicArtBus is unavailable
+  const originalFetch = globalThis.fetch;
+  let relayBody = "";
+  try {
+    globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      relayBody = String(init?.body ?? "");
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    const result = await dispatchBusAction(parsed.actions[0]);
+    assert.equal(result.sent, true);
+    assert.equal(result.via, "relay");
+    assert.ok(relayBody.includes('"to":"nasaq"'));
+    assert.ok(relayBody.includes('"type":"note.toMission"'));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+

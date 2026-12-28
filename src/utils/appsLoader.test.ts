@@ -98,18 +98,20 @@ test("public/apps.json marks siraj deprecated/merged into dar and keeps 29 activ
   assert.equal(siraj.mergedInto, "dar");
   assert.equal(siraj.url, null);
 
-  // Dar includes Flashlight / Siraj capability
+  // Dar includes Launcher + Store + Settings + Keyboard + Flashlight / Siraj capability
   const dar = data.apps.dar;
   assert.ok(dar, "Missing dar entry");
   assert.equal(dar.built, true);
   assert.equal(dar.status, "live");
   assert.equal(dar.visibility, "public");
   assert.equal(dar.url, "https://dar.logicart.workers.dev");
-  assert.ok(String(dar.description).includes("المصباح"));
-  assert.ok(String(dar.description).includes("Flashlight"));
+  for (const kw of ["Launcher", "Store", "Settings", "Keyboard", "Flashlight", "Siraj", "المصباح", "لوحة المفاتيح"]) {
+    assert.ok(
+      String(dar.description).includes(kw) || String(dar.systemPrompt).includes(kw),
+      `dar missing keyword ${kw}`
+    );
+  }
   assert.ok(String(dar.welcome).includes("سراج"));
-  assert.ok(String(dar.systemPrompt).includes("Flashlight"));
-  assert.ok(String(dar.systemPrompt).includes("سراج"));
 
   // Core merged apps stay active and built
   for (const [id, nameAr] of Object.entries(EXPECTED_CORE_MERGED)) {
@@ -122,24 +124,19 @@ test("public/apps.json marks siraj deprecated/merged into dar and keeps 29 activ
     assert.equal(e.url, `https://${id}.logicart.workers.dev`);
   }
 
-  // Live vs planned active public apps
+  // Live vs ready active public apps
   for (const id of EXPECTED_PUBLIC_APP_ENTRIES) {
     const e = data.apps[id];
     assert.equal(e.visibility, "public");
     assert.equal(e.deprecated, undefined);
     assert.equal(e.disabled, undefined);
-    if (id === "sila") {
-      assert.equal(e.status, "planned");
-      assert.equal(e.built, false);
-    } else {
-      assert.equal(e.status, "live");
-      assert.equal(e.built, true);
-      const expectedUrl =
-        id === "rafeeq"
-          ? "https://eco-chat.logicart.workers.dev"
-          : `https://${id}.logicart.workers.dev`;
-      assert.equal(e.url, expectedUrl);
-    }
+    assert.equal(e.built, true);
+    assert.equal(e.status, id === "sila" ? "ready" : "live");
+    const expectedUrl =
+      id === "rafeeq"
+        ? "https://eco-chat.logicart.workers.dev"
+        : `https://${id}.logicart.workers.dev`;
+    assert.equal(e.url, expectedUrl);
   }
 
   // Safe mode rules preserved for kept apps
@@ -231,8 +228,8 @@ test("appsLoader redirects siraj -> dar, hides deprecated apps, and enforces PUB
   }
 });
 
-test("FEATURE_FLAGS.imageAnalysis remains false", () => {
-  assert.equal(FEATURE_FLAGS.imageAnalysis, false);
+test("FEATURE_FLAGS.imageAnalysis is enabled", () => {
+  assert.equal(FEATURE_FLAGS.imageAnalysis, true);
 });
 
 test("public/rafeeq-widget.js uses Shadow DOM, /bot-avatar.png, and embed=1&theme=dark&lang=ar", () => {

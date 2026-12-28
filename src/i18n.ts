@@ -30,6 +30,7 @@ export type UiCopy = {
   composerLabel: string;
   composerHint: string;
   send: string;
+  stopGeneration: string;
   voiceStart: string;
   voiceStop: string;
   voiceListening: string;
@@ -119,6 +120,7 @@ const COPY: Record<Lang, UiCopy> = {
     composerLabel: "رسالتك",
     composerHint: "Enter للإرسال · Shift+Enter لسطر جديد",
     send: "إرسال",
+    stopGeneration: "إيقاف التوليد",
     voiceStart: "إدخال صوتي",
     voiceStop: "إيقاف التسجيل",
     voiceListening: "جاري الاستماع...",
@@ -206,6 +208,7 @@ const COPY: Record<Lang, UiCopy> = {
     composerLabel: "Your message",
     composerHint: "Enter to send · Shift+Enter for new line",
     send: "Send",
+    stopGeneration: "Stop generating",
     voiceStart: "Voice input",
     voiceStop: "Stop recording",
     voiceListening: "Listening...",

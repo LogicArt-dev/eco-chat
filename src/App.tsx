@@ -44,12 +44,20 @@ import {
   saveSessionsIndex,
   saveStoredMode,
   sendChatRequest,
+  sendChatStreamRequest,
   trimMessages,
   type BrandMode,
   type ChatErrorState,
   type ChatMessage,
   type ChatSessionMeta,
 } from "./utils/chat";
+import {
+  dispatchBusAction,
+  initRafeeqBus,
+  parseOrchestratorActions,
+  resolveActionAppDisplayName,
+  type ExecutedActionBadge,
+} from "./utils/orchestrator";
 import {
   MEMORY_CAPS,
   buildMemoryContext,
@@ -174,6 +182,7 @@ export function App() {
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [focusSignal, setFocusSignal] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [streamingMessage, setStreamingMessage] = useState<ChatMessage | null>(null);
   const [error, setError] = useState<ChatErrorState | null>(null);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -184,6 +193,11 @@ export function App() {
   const memoryRef = useRef<MemorySnapshot>(memory);
   const toastTimerRef = useRef<number | null>(null);
   const summaryInFlightRef = useRef<Set<string>>(new Set());
+  const activeSessionIdRef = useRef<string>(activeSessionId);
+
+  useEffect(() => {
+    activeSessionIdRef.current = activeSessionId;
+  }, [activeSessionId]);
 
   useEffect(() => {
     memoryRef.current = memory;
@@ -199,6 +213,13 @@ export function App() {
       toastTimerRef.current = null;
     }, 3200);
   };
+
+  // Initialize LogicArt Bus SDK once on mount (works after defer script loads)
+  useEffect(() => {
+    initRafeeqBus();
+    const timer = window.setTimeout(() => initRafeeqBus(), 350);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   // Load personal memory snapshot from IndexedDB (with localStorage fallback) on mount
   useEffect(() => {
@@ -377,6 +398,7 @@ export function App() {
     abortRef.current = null;
     lastAttemptRef.current = null;
     setLoading(false);
+    setStreamingMessage(null);
   };
 
   const maybeSummarizeConversation = (
@@ -429,6 +451,73 @@ export function App() {
       });
   };
 
+  const finalizeAssistantReply = async (
+    targetSessionId: string,
+    targetAppId: string,
+    meta: PendingRequestMeta,
+    replyData: { reply: string; provider?: string; model?: string; latencyMs?: number },
+    executeActions = true
+  ) => {
+    const parsed = parseOrchestratorActions(replyData.reply);
+    let executedBadges: ExecutedActionBadge[] | undefined;
+
+    if (executeActions && parsed.actions.length > 0) {
+      const results = await Promise.all(
+        parsed.actions.map(async (act) => {
+          const emitRes = await dispatchBusAction(act);
+          const badge: ExecutedActionBadge = {
+            id: emitRes.intentId || createId(),
+            to: act.to,
+            type: act.type,
+            appName: resolveActionAppDisplayName(act.to, registry),
+            status: emitRes.sent ? "sent" : "failed",
+          };
+          return badge;
+        })
+      );
+      executedBadges = results;
+    }
+
+    const assistantMessage: ChatMessage = {
+      id: createId(),
+      role: "assistant",
+      content: parsed.cleanedText || (executedBadges ? "" : replyData.reply),
+      provider: replyData.provider,
+      model: replyData.model,
+      latencyMs: replyData.latencyMs,
+      ...(executedBadges && executedBadges.length > 0 ? { actions: executedBadges } : {}),
+    };
+
+    const nextMessages = trimMessages(
+      [...meta.history, assistantMessage],
+      MAX_STORED_MESSAGES
+    );
+    saveSessionMessages(targetSessionId, nextMessages);
+    if (activeSessionIdRef.current === targetSessionId) {
+      setMessages(nextMessages);
+    }
+
+    const now = Date.now();
+    setSessions((prev) => {
+      const updated = prev
+        .map((s) => (s.id === targetSessionId ? { ...s, updatedAt: now } : s))
+        .sort((a, b) => b.updatedAt - a.updatedAt);
+      saveSessionsIndex(updated);
+      return updated;
+    });
+
+    if (executeActions && settings.autoSpeak && !prefersReducedMotion() && assistantMessage.content) {
+      const ok = speakText(assistantMessage.content, meta.dialect, {
+        onStart: () => setSpeakingId(assistantMessage.id),
+        onEnd: () => setSpeakingId((cur) => (cur === assistantMessage.id ? null : cur)),
+        onError: () => setSpeakingId((cur) => (cur === assistantMessage.id ? null : cur)),
+      });
+      if (ok) setSpeakingId(assistantMessage.id);
+    }
+
+    maybeSummarizeConversation(targetSessionId, targetAppId, nextMessages);
+  };
+
   const dispatchRequest = async (
     targetSessionId: string,
     targetAppId: string,
@@ -439,67 +528,76 @@ export function App() {
     abortRef.current = controller;
     lastAttemptRef.current = meta;
 
+    const streamMsgId = createId();
+    setStreamingMessage(null);
     setLoading(true);
     setError(null);
 
-    const result = await sendChatRequest(targetAppId, meta.history, {
+    const result = await sendChatStreamRequest(targetAppId, meta.history, {
       signal: controller.signal,
       errorCopy: copy.gatewayError,
       registry,
       systemPromptOverride: meta.systemPromptOverride,
       dialect: meta.dialect,
       attachments: meta.attachments,
+      onMeta: ({ provider, model }) => {
+        if (abortRef.current !== controller) return;
+        setStreamingMessage((prev) => ({
+          id: prev?.id ?? streamMsgId,
+          role: "assistant",
+          content: prev?.content ?? "",
+          provider,
+          model,
+        }));
+      },
+      onDelta: (_delta, accumulated) => {
+        if (abortRef.current !== controller) return;
+        setStreamingMessage((prev) => ({
+          id: prev?.id ?? streamMsgId,
+          role: "assistant",
+          content: accumulated,
+          provider: prev?.provider,
+          model: prev?.model,
+        }));
+      },
+      onDone: ({ latencyMs, provider, model }) => {
+        if (abortRef.current !== controller) return;
+        setStreamingMessage((prev) =>
+          prev ? { ...prev, provider, model, latencyMs } : prev
+        );
+      },
     });
 
-    if (abortRef.current !== controller) {
-      return;
+    const isCurrentController = abortRef.current === controller;
+    if (isCurrentController) {
+      abortRef.current = null;
+      setLoading(false);
     }
-    abortRef.current = null;
-    setLoading(false);
+    setStreamingMessage(null);
 
     if (result.ok) {
-      const assistantMessage: ChatMessage = {
-        id: createId(),
-        role: "assistant",
-        content: result.data.reply,
-        provider: result.data.provider,
-        model: result.data.model,
-        latencyMs: result.data.latencyMs,
-      };
-
-      const nextMessages = trimMessages(
-        [...meta.history, assistantMessage],
-        MAX_STORED_MESSAGES
-      );
-      saveSessionMessages(targetSessionId, nextMessages);
-      if (activeSessionId === targetSessionId) {
-        setMessages(nextMessages);
+      await finalizeAssistantReply(targetSessionId, targetAppId, meta, result.data, true);
+      if (isCurrentController) {
+        lastAttemptRef.current = null;
       }
-
-      const now = Date.now();
-      setSessions((prev) => {
-        const updated = prev
-          .map((s) => (s.id === targetSessionId ? { ...s, updatedAt: now } : s))
-          .sort((a, b) => b.updatedAt - a.updatedAt);
-        saveSessionsIndex(updated);
-        return updated;
-      });
-
-      if (settings.autoSpeak && !prefersReducedMotion()) {
-        const ok = speakText(assistantMessage.content, meta.dialect, {
-          onStart: () => setSpeakingId(assistantMessage.id),
-          onEnd: () => setSpeakingId((cur) => (cur === assistantMessage.id ? null : cur)),
-          onError: () => setSpeakingId((cur) => (cur === assistantMessage.id ? null : cur)),
-        });
-        if (ok) setSpeakingId(assistantMessage.id);
-      }
-
-      maybeSummarizeConversation(targetSessionId, targetAppId, nextMessages);
-      lastAttemptRef.current = null;
       return;
     }
 
-    if (!result.aborted) {
+    if (result.partialReply && result.partialReply.trim()) {
+      await finalizeAssistantReply(
+        targetSessionId,
+        targetAppId,
+        meta,
+        {
+          reply: result.partialReply,
+          provider: result.meta?.provider,
+          model: result.meta?.model,
+        },
+        false
+      );
+    }
+
+    if (!result.aborted && isCurrentController) {
       setError(result.error);
     }
   };
@@ -951,6 +1049,8 @@ export function App() {
           suggestions={activeAppConfig.suggestions ?? []}
           mode={mode}
           messages={messages}
+          streamingMessage={streamingMessage}
+          registry={registry}
           loading={loading}
           copy={copy}
           speakingId={speakingId}
@@ -970,6 +1070,7 @@ export function App() {
           onAddAttachments={handleAddAttachments}
           onRemoveAttachment={handleRemoveAttachment}
           onSubmit={handleSend}
+          onStop={cancelInFlight}
           onToast={showToast}
           focusSignal={focusSignal}
         />

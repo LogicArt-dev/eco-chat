@@ -15,6 +15,7 @@ import {
 } from "../config";
 import type { Lang } from "../i18n";
 import type { GatewayAttachment, StoredAttachmentPreview } from "./attachments";
+import type { ExecutedActionBadge } from "./orchestrator";
 import type { Dialect } from "./settings";
 
 export type BrandMode = "logic" | "art";
@@ -28,6 +29,7 @@ export interface ChatMessage {
   model?: string;
   latencyMs?: number;
   attachments?: StoredAttachmentPreview[];
+  actions?: ExecutedActionBadge[];
 }
 
 export interface ChatSessionMeta {
@@ -255,6 +257,24 @@ export function parseStoredMessages(raw: string | null): ChatMessage[] {
         }
         if (previews.length > 0) message.attachments = previews;
       }
+      if (Array.isArray(record.actions)) {
+        const actions: ExecutedActionBadge[] = [];
+        for (const act of record.actions) {
+          if (!act || typeof act !== "object") continue;
+          const ar = act as Record<string, unknown>;
+          if (typeof ar.to !== "string" || typeof ar.type !== "string" || typeof ar.appName !== "string") {
+            continue;
+          }
+          actions.push({
+            id: typeof ar.id === "string" && ar.id ? ar.id : createId(),
+            to: ar.to,
+            type: ar.type,
+            appName: ar.appName,
+            status: ar.status === "failed" ? "failed" : "sent",
+          });
+        }
+        if (actions.length > 0) message.actions = actions;
+      }
       valid.push(message);
     }
     return trimMessages(valid, MAX_STORED_MESSAGES);
@@ -402,16 +422,47 @@ export function parseGatewayErrorPayload(
     if (parsedDetails.length > 0) {
       details = parsedDetails;
     }
+  } else if (
+    typeof record.stage === "string" ||
+    typeof record.field === "string" ||
+    typeof record.reason === "string" ||
+    typeof record.error === "string"
+  ) {
+    const provider = typeof record.provider === "string" && record.provider ? record.provider : "gateway";
+    details = [
+      {
+        provider,
+        ...(typeof record.stage === "string" ? { stage: record.stage } : {}),
+        ...(typeof record.mime === "string" ? { mime: record.mime } : {}),
+        ...(typeof record.field === "string" ? { field: record.field } : {}),
+        ...(typeof record.reason === "string" ? { reason: record.reason } : {}),
+        httpStatus: httpStatus ?? 0,
+        message:
+          typeof record.message === "string"
+            ? record.message
+            : typeof record.error === "string"
+              ? record.error
+              : "",
+      },
+    ];
   }
 
+  const isImportantStatus =
+    httpStatus === 400 || httpStatus === 413 || httpStatus === 503;
+  const fallbackRawSnippet =
+    snippet ??
+    (!details && typeof body === "object" ? JSON.stringify(body).slice(0, 300) : undefined);
+
   const shouldExpand =
-    Boolean(details && details.length > 0) &&
-    (httpStatus === undefined || httpStatus === 400 || httpStatus === 413 || httpStatus === 503 || httpStatus >= 400);
+    (Boolean(details && details.length > 0) || Boolean(fallbackRawSnippet)) &&
+    (httpStatus === undefined || isImportantStatus || httpStatus >= 400);
 
   return {
     message: isHtml413 ? "حجم الطلب كبير على البوابة. صغّر الصور." : fallbackMessage,
     ...(httpStatus ? { httpStatus } : {}),
-    ...(details ? { details, expandDetails: shouldExpand } : {}),
+    ...(details ? { details } : {}),
+    ...(fallbackRawSnippet ? { rawText: fallbackRawSnippet } : {}),
+    ...(shouldExpand ? { expandDetails: true } : {}),
     rawBody: body,
   };
 }
@@ -522,6 +573,308 @@ export async function sendChatRequest(
           ? "فشل الاتصال بالبوابة. تحقق من الشبكة أو حجم المرفقات."
           : options.errorCopy,
       },
+    };
+  } finally {
+    clearTimeout(timeoutId);
+    if (options.signal) {
+      options.signal.removeEventListener("abort", onExternalAbort);
+    }
+  }
+}
+
+export type SseEvent =
+  | { type: "meta"; provider: string; model: string }
+  | { type: "delta"; text: string }
+  | { type: "done"; latencyMs: number; provider?: string; model?: string; reply?: string }
+  | { type: "error"; errorPayload: unknown; httpStatus?: number }
+  | { type: "stream_end" };
+
+export function parseSseLine(rawLine: string): SseEvent | null {
+  const line = rawLine.replace(/\r$/, "").trim();
+  if (!line || line.startsWith(":")) return null;
+  if (!line.startsWith("data:")) return null;
+
+  const dataStr = line.slice(5).trim();
+  if (!dataStr) return null;
+  if (dataStr === "[DONE]") {
+    return { type: "stream_end" };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(dataStr);
+  } catch {
+    return null;
+  }
+
+  if (!parsed || typeof parsed !== "object") return null;
+  const r = parsed as Record<string, unknown>;
+
+  if (r.type === "meta") {
+    return {
+      type: "meta",
+      provider: typeof r.provider === "string" && r.provider ? r.provider : "unknown",
+      model: typeof r.model === "string" && r.model ? r.model : "unknown",
+    };
+  }
+
+  if (r.type === "delta") {
+    const text =
+      typeof r.text === "string"
+        ? r.text
+        : typeof r.delta === "string"
+          ? r.delta
+          : typeof r.content === "string"
+            ? r.content
+            : "";
+    return { type: "delta", text };
+  }
+
+  if (r.type === "done") {
+    return {
+      type: "done",
+      latencyMs:
+        typeof r.latencyMs === "number" && Number.isFinite(r.latencyMs)
+          ? Math.max(0, Math.round(r.latencyMs))
+          : 0,
+      ...(typeof r.provider === "string" && r.provider ? { provider: r.provider } : {}),
+      ...(typeof r.model === "string" && r.model ? { model: r.model } : {}),
+      ...(typeof r.reply === "string" ? { reply: r.reply } : {}),
+    };
+  }
+
+  if (r.type === "error") {
+    return {
+      type: "error",
+      errorPayload: r,
+      httpStatus:
+        typeof r.httpStatus === "number" && Number.isFinite(r.httpStatus) ? r.httpStatus : undefined,
+    };
+  }
+
+  return null;
+}
+
+export async function sendChatStreamRequest(
+  appId: string,
+  messages: readonly ChatMessage[],
+  options: {
+    signal?: AbortSignal;
+    errorCopy: string;
+    registry?: AppsRegistry;
+    systemPromptOverride?: string;
+    dialect?: Dialect;
+    attachments?: GatewayAttachment[];
+    onMeta?: (meta: { provider: string; model: string }) => void;
+    onDelta?: (delta: string, accumulated: string) => void;
+    onDone?: (info: { latencyMs: number; provider: string; model: string }) => void;
+  }
+): Promise<
+  | { ok: true; data: GatewaySuccessResponse }
+  | { ok: false; aborted: true; partialReply?: string; meta?: { provider: string; model: string } }
+  | { ok: false; aborted: false; error: ChatErrorState; partialReply?: string; meta?: { provider: string; model: string } }
+> {
+  if (options.signal?.aborted) {
+    return { ok: false, aborted: true };
+  }
+
+  const controller = new AbortController();
+  let timedOut = false;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+
+  const cancelActiveReader = () => {
+    if (reader) {
+      try {
+        void reader.cancel();
+      } catch {
+        // Ignore reader cancel errors
+      }
+    }
+  };
+
+  const onExternalAbort = () => {
+    controller.abort();
+    cancelActiveReader();
+  };
+  if (options.signal) {
+    options.signal.addEventListener("abort", onExternalAbort, { once: true });
+  }
+
+  const timeoutId = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+    cancelActiveReader();
+  }, REQUEST_TIMEOUT_MS * 2);
+
+  let accumulated = "";
+  let receivedDelta = false;
+  let provider = "unknown";
+  let model = "unknown";
+  let latencyMs = 0;
+  let streamError: ChatErrorState | null = null;
+  const startedAt = Date.now();
+
+  try {
+    const payload = buildGatewayPayload(appId, messages, options.registry ?? APP_CONFIG, {
+      systemPromptOverride: options.systemPromptOverride,
+      dialect: options.dialect,
+      attachments: options.attachments,
+    });
+
+    const response = await fetch(`${GATEWAY_URL}/chat/stream`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+
+    if (!response.ok || !response.body) {
+      // Pre-delta failure -> fallback seamlessly to POST /chat with identical payload
+      clearTimeout(timeoutId);
+      if (options.signal) options.signal.removeEventListener("abort", onExternalAbort);
+      return sendChatRequest(appId, messages, options);
+    }
+
+    reader = response.body.getReader();
+    if (controller.signal.aborted) {
+      cancelActiveReader();
+      return {
+        ok: false,
+        aborted: true,
+        partialReply: accumulated || undefined,
+        meta: { provider, model },
+      };
+    }
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+
+    const handleEvent = (ev: SseEvent | null) => {
+      if (!ev) return;
+      if (ev.type === "meta") {
+        provider = ev.provider;
+        model = ev.model;
+        options.onMeta?.({ provider, model });
+      } else if (ev.type === "delta") {
+        if (ev.text.length > 0) {
+          receivedDelta = true;
+          accumulated += ev.text;
+          options.onDelta?.(ev.text, accumulated);
+        }
+      } else if (ev.type === "done") {
+        if (ev.provider) provider = ev.provider;
+        if (ev.model) model = ev.model;
+        if (ev.latencyMs > 0) latencyMs = ev.latencyMs;
+        if (!accumulated && ev.reply) {
+          receivedDelta = true;
+          accumulated = ev.reply;
+          options.onDelta?.(ev.reply, accumulated);
+        }
+        options.onDone?.({
+          latencyMs: latencyMs || Math.max(0, Date.now() - startedAt),
+          provider,
+          model,
+        });
+      } else if (ev.type === "error") {
+        streamError = parseGatewayErrorPayload(
+          ev.errorPayload,
+          options.errorCopy,
+          ev.httpStatus
+        );
+      }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        handleEvent(parseSseLine(line));
+        if (streamError) break;
+      }
+      if (streamError) break;
+    }
+
+    if (controller.signal.aborted && !timedOut) {
+      return {
+        ok: false,
+        aborted: true,
+        partialReply: accumulated || undefined,
+        meta: { provider, model },
+      };
+    }
+
+    if (!streamError) {
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        for (const rem of buffer.split("\n")) {
+          handleEvent(parseSseLine(rem));
+        }
+      }
+    }
+
+    if (streamError) {
+      if (!receivedDelta && !controller.signal.aborted) {
+        clearTimeout(timeoutId);
+        if (options.signal) options.signal.removeEventListener("abort", onExternalAbort);
+        return sendChatRequest(appId, messages, options);
+      }
+      return {
+        ok: false,
+        aborted: false,
+        error: streamError,
+        partialReply: accumulated,
+        meta: { provider, model },
+      };
+    }
+
+    if (!accumulated) {
+      clearTimeout(timeoutId);
+      if (options.signal) options.signal.removeEventListener("abort", onExternalAbort);
+      return sendChatRequest(appId, messages, options);
+    }
+
+    return {
+      ok: true,
+      data: {
+        reply: accumulated,
+        provider,
+        model,
+        latencyMs: latencyMs || Math.max(0, Date.now() - startedAt),
+      },
+    };
+  } catch (err) {
+    if (controller.signal.aborted && !timedOut) {
+      try {
+        await reader?.cancel();
+      } catch {
+        // Ignore reader cancel errors
+      }
+      return {
+        ok: false,
+        aborted: true,
+        partialReply: accumulated || undefined,
+        meta: { provider, model },
+      };
+    }
+
+    if (!receivedDelta) {
+      clearTimeout(timeoutId);
+      if (options.signal) options.signal.removeEventListener("abort", onExternalAbort);
+      return sendChatRequest(appId, messages, options);
+    }
+
+    console.error("[ChatStreamError]", err);
+    return {
+      ok: false,
+      aborted: false,
+      error: { message: options.errorCopy },
+      partialReply: accumulated,
+      meta: { provider, model },
     };
   } finally {
     clearTimeout(timeoutId);

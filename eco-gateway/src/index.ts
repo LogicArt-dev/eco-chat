@@ -295,14 +295,11 @@ const MIME_ALIASES: Readonly<Record<string, string>> = {
   "image/pjpeg": "image/jpeg",
   "image/x-png": "image/png",
 };
-const SUPPORTED_IMAGE_MIMES_LABEL =
-  "image/jpeg, image/png, image/webp, image/heic, image/heif";
+const SUPPORTED_IMAGE_MIMES_LABEL = "image/jpeg, image/png, image/webp";
 const ALLOWED_IMAGE_MIMES = new Set<string>([
   "image/jpeg",
   "image/png",
   "image/webp",
-  "image/heic",
-  "image/heif",
 ]);
 const ALLOWED_AUDIO_MIMES = new Set<string>([
   "audio/mpeg",
@@ -321,7 +318,7 @@ const CORS_HEADERS: Readonly<Record<string, string>> = {
 
 const GEMINI_MODEL_PRIORITY = [
   "gemini-3.5-flash-lite",
-  "gemini-3.8-flash",
+  "gemini-3.6-flash",
   "gemini-flash-lite-latest",
   "gemini-flash-latest",
 ] as const;
@@ -685,6 +682,13 @@ function validateAttachmentMime(
           "application/octet-stream is not accepted for images. Please convert the image to JPEG (image/jpeg).",
       };
     }
+    if (normalizedMime === "image/heic" || normalizedMime === "image/heif") {
+      return {
+        ok: false,
+        normalizedMime,
+        reason: `HEIC/HEIF images (${normalizedMime}) are not supported. Please convert to JPEG (image/jpeg), PNG (image/png), or WebP (image/webp).`,
+      };
+    }
     if (ALLOWED_IMAGE_MIMES.has(normalizedMime)) {
       return { ok: true, normalizedMime };
     }
@@ -701,6 +705,13 @@ function validateAttachmentMime(
         normalizedMime,
         reason:
           "application/octet-stream is not accepted for video frames. Please convert the frame to JPEG (image/jpeg).",
+      };
+    }
+    if (normalizedMime === "image/heic" || normalizedMime === "image/heif") {
+      return {
+        ok: false,
+        normalizedMime,
+        reason: `HEIC/HEIF images (${normalizedMime}) are not supported. Please convert to JPEG (image/jpeg), PNG (image/png), or WebP (image/webp).`,
       };
     }
     if (normalizedMime.startsWith("video/")) {
@@ -767,50 +778,83 @@ function validateChatRequest(
       details?: ProviderErrorDetail[];
     } {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-    return { ok: false, status: 400, error: "Request body must be a JSON object" };
+    return {
+      ok: false,
+      status: 400,
+      error: "Request body must be a JSON object",
+      details: [{ stage: "validation", field: "body", reason: "Request body must be a JSON object" }],
+    };
   }
   const record = payload as Record<string, unknown>;
   if (typeof record.appId !== "string" || record.appId.trim().length === 0) {
-    return { ok: false, status: 400, error: "appId must be a non-empty string" };
+    return {
+      ok: false,
+      status: 400,
+      error: "appId must be a non-empty string",
+      details: [{ stage: "validation", field: "appId", reason: "appId must be a non-empty string" }],
+    };
   }
   if (!Array.isArray(record.messages) || record.messages.length === 0) {
-    return { ok: false, status: 400, error: "messages must be a non-empty array" };
+    return {
+      ok: false,
+      status: 400,
+      error: "messages must be a non-empty array",
+      details: [{ stage: "validation", field: "messages", reason: "messages must be a non-empty array" }],
+    };
   }
   const messages: ChatMessage[] = [];
   let hasNonSystem = false;
   for (let i = 0; i < record.messages.length; i++) {
     const item = record.messages[i];
     if (!item || typeof item !== "object" || Array.isArray(item)) {
-      return { ok: false, status: 400, error: `messages[${i}] must be an object` };
-    }
-    const msg = item as Record<string, unknown>;
-    if (msg.role !== "user" && msg.role !== "assistant" && msg.role !== "system") {
+      const reason = `messages[${i}] must be an object`;
       return {
         ok: false,
         status: 400,
-        error: `messages[${i}].role must be "user", "assistant", or "system"`,
+        error: reason,
+        details: [{ stage: "validation", index: i, field: `messages[${i}]`, reason }],
+      };
+    }
+    const msg = item as Record<string, unknown>;
+    if (msg.role !== "user" && msg.role !== "assistant" && msg.role !== "system") {
+      const reason = `messages[${i}].role must be "user", "assistant", or "system"`;
+      return {
+        ok: false,
+        status: 400,
+        error: reason,
+        details: [{ stage: "validation", index: i, field: `messages[${i}].role`, reason }],
       };
     }
     if (typeof msg.content !== "string") {
-      return { ok: false, status: 400, error: `messages[${i}].content must be a string` };
+      const reason = `messages[${i}].content must be a string`;
+      return {
+        ok: false,
+        status: 400,
+        error: reason,
+        details: [{ stage: "validation", index: i, field: `messages[${i}].content`, reason }],
+      };
     }
     if (msg.role !== "system") hasNonSystem = true;
     messages.push({ role: msg.role, content: msg.content });
   }
   if (!hasNonSystem) {
+    const reason = "messages must contain at least one user or assistant message";
     return {
       ok: false,
       status: 400,
-      error: "messages must contain at least one user or assistant message",
+      error: reason,
+      details: [{ stage: "validation", field: "messages", reason }],
     };
   }
   let systemPrompt: string | undefined;
   if (record.systemPrompt !== undefined) {
     if (typeof record.systemPrompt !== "string") {
+      const reason = "systemPrompt must be a string when provided";
       return {
         ok: false,
         status: 400,
-        error: "systemPrompt must be a string when provided",
+        error: reason,
+        details: [{ stage: "validation", field: "systemPrompt", reason }],
       };
     }
     if (record.systemPrompt.trim().length > 0) {
@@ -1004,7 +1048,13 @@ function validateChatRequest(
   let modes: ChatModes | undefined;
   if (record.modes !== undefined) {
     if (!record.modes || typeof record.modes !== "object" || Array.isArray(record.modes)) {
-      return { ok: false, status: 400, error: "modes must be an object" };
+      const reason = "modes must be an object";
+      return {
+        ok: false,
+        status: 400,
+        error: reason,
+        details: [{ stage: "validation", field: "modes", reason }],
+      };
     }
     const modeRecord = record.modes as Record<string, unknown>;
     modes = {};
@@ -1014,17 +1064,25 @@ function validateChatRequest(
         modeRecord.dialect !== "ar-fusha" &&
         modeRecord.dialect !== "en"
       ) {
+        const reason = 'modes.dialect must be "ar-msr", "ar-fusha", or "en"';
         return {
           ok: false,
           status: 400,
-          error: 'modes.dialect must be "ar-msr", "ar-fusha", or "en"',
+          error: reason,
+          details: [{ stage: "validation", field: "modes.dialect", reason }],
         };
       }
       modes.dialect = modeRecord.dialect;
     }
     if (modeRecord.role !== undefined) {
       if (typeof modeRecord.role !== "string") {
-        return { ok: false, status: 400, error: "modes.role must be a string" };
+        const reason = "modes.role must be a string";
+        return {
+          ok: false,
+          status: 400,
+          error: reason,
+          details: [{ stage: "validation", field: "modes.role", reason }],
+        };
       }
       const trimmedRole = modeRecord.role.trim();
       if (trimmedRole.length > 0) {
@@ -1996,6 +2054,7 @@ async function runWithRotation(
     if (hasAttachments && provider !== "gemini") {
       details.push({
         provider,
+        stage: "provider_filter",
         httpStatus: 415,
         message: "Skipped (text-only provider; multimodal attachments require Gemini)",
       });
@@ -2006,12 +2065,18 @@ async function runWithRotation(
       const slotId = `${provider}:${fingerprintKey(key)}`;
       const keyState = getKeyStatus(slotId, key, Date.now());
       if (keyState.status === "invalid") {
-        details.push({ provider, httpStatus: 401, message: "Key skipped (invalid)" });
+        details.push({
+          provider,
+          stage: "key_check",
+          httpStatus: 401,
+          message: "Key skipped (invalid)",
+        });
         continue;
       }
       if (keyState.status === "cooldown") {
         details.push({
           provider,
+          stage: "key_check",
           httpStatus: 429,
           message: "Key temporarily skipped (cooldown active)",
         });
@@ -2023,6 +2088,7 @@ async function runWithRotation(
       if (!discovery.ok) {
         details.push({
           provider,
+          stage: "discovery",
           httpStatus: discovery.status,
           message: truncateAndRedact(discovery.message, allSecrets),
         });
@@ -2040,6 +2106,7 @@ async function runWithRotation(
         if (activeCandidates.length === 0) {
           details.push({
             provider,
+            stage: "key_check",
             httpStatus: 429,
             message: "Key/models temporarily skipped (cooldown active)",
           });
@@ -2092,11 +2159,7 @@ async function runWithRotation(
           });
         }
         if (lastError) {
-          details.push({
-            provider,
-            httpStatus: lastError.status,
-            message: truncateAndRedact(lastError.message, allSecrets),
-          });
+          details.push(formatCompletionErrorDetail(provider, lastError, allSecrets));
         }
         continue;
       }
@@ -2176,11 +2239,7 @@ async function runWithRotation(
           break;
         }
         if (lastError) {
-          details.push({
-            provider,
-            httpStatus: lastError.status,
-            message: truncateAndRedact(lastError.message, allSecrets),
-          });
+          details.push(formatCompletionErrorDetail(provider, lastError, allSecrets));
         }
         continue;
       }
@@ -2199,6 +2258,7 @@ async function runWithRotation(
         if (!discovery.ok) {
           details.push({
             provider,
+            stage: "discovery",
             httpStatus: discovery.status,
             message: truncateAndRedact(discovery.message, allSecrets),
           });
@@ -2225,11 +2285,7 @@ async function runWithRotation(
         };
       }
       markCooldownForStatus(slotId, completion.status);
-      details.push({
-        provider,
-        httpStatus: completion.status,
-        message: truncateAndRedact(completion.message, allSecrets),
-      });
+      details.push(formatCompletionErrorDetail(provider, completion, allSecrets));
     }
   }
 
@@ -2240,6 +2296,638 @@ async function runWithRotation(
       : "All AI providers are currently unavailable or rate-limited",
     details,
   };
+}
+
+interface ParsedSseDelta {
+  text: string;
+  error?: string;
+}
+
+type ProviderStreamOutcome =
+  | { ok: true; latencyMs: number }
+  | (UpstreamCallError & { emittedTokens: boolean });
+
+function extractGeminiStreamDelta(payload: unknown): ParsedSseDelta {
+  if (!payload || typeof payload !== "object") return { text: "" };
+  const record = payload as Record<string, unknown>;
+  if (record.error && typeof record.error === "object") {
+    const errMsg = (record.error as { message?: unknown }).message;
+    return {
+      text: "",
+      error: typeof errMsg === "string" && errMsg.length > 0 ? errMsg : "Gemini stream error",
+    };
+  }
+  const candidates = record.candidates;
+  if (!Array.isArray(candidates) || candidates.length === 0) return { text: "" };
+  const parts = (candidates[0] as { content?: { parts?: Array<{ text?: unknown }> } })?.content
+    ?.parts;
+  if (!Array.isArray(parts)) return { text: "" };
+  const text = parts
+    .map((part) => (typeof part?.text === "string" ? part.text : ""))
+    .join("");
+  return { text };
+}
+
+function extractOpenAIStreamDelta(payload: unknown): ParsedSseDelta {
+  if (!payload || typeof payload !== "object") return { text: "" };
+  const record = payload as Record<string, unknown>;
+  if (record.error !== undefined) {
+    if (typeof record.error === "string" && record.error.length > 0) {
+      return { text: "", error: record.error };
+    }
+    if (
+      record.error &&
+      typeof record.error === "object" &&
+      typeof (record.error as { message?: unknown }).message === "string"
+    ) {
+      return { text: "", error: (record.error as { message: string }).message };
+    }
+    return { text: "", error: "Provider stream error" };
+  }
+  const choices = record.choices;
+  if (!Array.isArray(choices) || choices.length === 0) return { text: "" };
+  const choice = choices[0] as {
+    delta?: { content?: unknown };
+    message?: { content?: unknown };
+    text?: unknown;
+  };
+  const rawContent = choice?.delta?.content ?? choice?.message?.content ?? choice?.text;
+  if (typeof rawContent === "string") {
+    return { text: rawContent };
+  }
+  if (Array.isArray(rawContent)) {
+    const text = rawContent
+      .map((item) => {
+        if (typeof item === "string") return item;
+        if (
+          item &&
+          typeof item === "object" &&
+          typeof (item as { text?: unknown }).text === "string"
+        ) {
+          return (item as { text: string }).text;
+        }
+        return "";
+      })
+      .join("");
+    return { text };
+  }
+  return { text: "" };
+}
+
+function extractCohereStreamDelta(payload: unknown): ParsedSseDelta {
+  if (!payload || typeof payload !== "object") return { text: "" };
+  const p = payload as Record<string, unknown>;
+  if (p.type === "error" || p.error !== undefined) {
+    const msg =
+      typeof p.message === "string"
+        ? p.message
+        : typeof p.error === "string"
+          ? p.error
+          : typeof (p.error as { message?: unknown })?.message === "string"
+            ? (p.error as { message: string }).message
+            : "Cohere stream error";
+    return { text: "", error: msg };
+  }
+  if (p.type === "content-delta") {
+    const delta = p.delta as Record<string, unknown> | undefined;
+    const msg = delta?.message as Record<string, unknown> | undefined;
+    const content = msg?.content;
+    if (content && typeof content === "object" && !Array.isArray(content)) {
+      const t = (content as { text?: unknown }).text;
+      if (typeof t === "string") return { text: t };
+    }
+    if (Array.isArray(content)) {
+      const t = content
+        .map((c) =>
+          c && typeof c === "object" && typeof (c as { text?: unknown }).text === "string"
+            ? (c as { text: string }).text
+            : "",
+        )
+        .join("");
+      return { text: t };
+    }
+    if (typeof delta?.text === "string") return { text: delta.text };
+  }
+  if (p.type === "text-generation" && typeof p.text === "string") {
+    return { text: p.text };
+  }
+  return { text: "" };
+}
+
+async function consumeProviderSseStream(
+  response: Response,
+  provider: ProviderName,
+  extractor: (payload: unknown) => ParsedSseDelta,
+  allSecrets: readonly string[],
+  onDelta: (text: string) => void,
+  startMs: number,
+): Promise<ProviderStreamOutcome> {
+  if (!response.body) {
+    return {
+      ok: false,
+      emittedTokens: false,
+      status: 502,
+      stage: "stream",
+      message: "Empty response stream from provider",
+    };
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+  let dataLines: string[] = [];
+  let emittedTokens = false;
+  let streamError: string | null = null;
+
+  const handleEventData = (rawEventData: string): void => {
+    const trimmed = rawEventData.trim();
+    if (trimmed.length === 0 || trimmed === "[DONE]") return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return;
+    }
+    const extracted = extractor(parsed);
+    if (extracted.error) {
+      streamError = truncateAndRedact(extracted.error, allSecrets, ERROR_MESSAGE_MAX_LEN);
+      return;
+    }
+    if (extracted.text.length > 0) {
+      emittedTokens = true;
+      onDelta(extracted.text);
+    }
+  };
+
+  const processChunkLines = (lines: readonly string[]): boolean => {
+    for (const rawLine of lines) {
+      const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+      if (line === "") {
+        if (dataLines.length > 0) {
+          handleEventData(dataLines.join("\n"));
+          dataLines = [];
+          if (streamError !== null) return false;
+        }
+        continue;
+      }
+      if (line.startsWith(":")) continue;
+      if (line.startsWith("data:")) {
+        const value = line.slice(5);
+        dataLines.push(value.startsWith(" ") ? value.slice(1) : value);
+      }
+    }
+    return true;
+  };
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split("\n");
+        buffer = parts.pop() ?? "";
+        if (!processChunkLines(parts)) {
+          await reader.cancel().catch(() => undefined);
+          return {
+            ok: false,
+            emittedTokens,
+            status: 502,
+            stage: provider === "gemini" ? "gemini_api" : "provider_api",
+            message: streamError || "Upstream stream error",
+          };
+        }
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.length > 0) {
+      const tail = buffer.split("\n");
+      if (!processChunkLines(tail)) {
+        return {
+          ok: false,
+          emittedTokens,
+          status: 502,
+          stage: provider === "gemini" ? "gemini_api" : "provider_api",
+          message: streamError || "Upstream stream error",
+        };
+      }
+    }
+    if (dataLines.length > 0) {
+      handleEventData(dataLines.join("\n"));
+      dataLines = [];
+    } else if (!emittedTokens && buffer.trim().startsWith("{")) {
+      handleEventData(buffer);
+    }
+    if (streamError !== null) {
+      return {
+        ok: false,
+        emittedTokens,
+        status: 502,
+        stage: provider === "gemini" ? "gemini_api" : "provider_api",
+        message: streamError,
+      };
+    }
+  } catch (err) {
+    await reader.cancel().catch(() => undefined);
+    const described = describeThrownError(err, allSecrets);
+    return {
+      ok: false,
+      emittedTokens,
+      status: described.status,
+      stage: "stream",
+      errorName: described.errorName,
+      errorMessage: described.errorMessage,
+      message: described.message,
+    };
+  }
+
+  if (!emittedTokens) {
+    return {
+      ok: false,
+      emittedTokens: false,
+      status: 502,
+      stage: "stream",
+      message: "Empty completion stream from provider",
+    };
+  }
+
+  return { ok: true, latencyMs: Math.max(0, Date.now() - startMs) };
+}
+
+async function invokeProviderChatStream(
+  provider: ProviderName,
+  key: string,
+  model: string,
+  messages: readonly ChatMessage[],
+  allSecrets: readonly string[],
+  onDelta: (text: string) => void,
+  attachments?: readonly ChatAttachment[],
+): Promise<ProviderStreamOutcome> {
+  const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
+  let url: string;
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  let body: unknown;
+  let extractor: (payload: unknown) => ParsedSseDelta;
+  const timeoutMs =
+    provider === "gemini" && hasAttachments ? MULTIMODAL_TIMEOUT_MS : UPSTREAM_TIMEOUT_MS;
+
+  switch (provider) {
+    case "gemini":
+      url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(key)}`;
+      body = buildGeminiPayload(messages, attachments);
+      extractor = extractGeminiStreamDelta;
+      break;
+    case "groq":
+      url = "https://api.groq.com/openai/v1/chat/completions";
+      headers.Authorization = `Bearer ${key}`;
+      body = { model, messages, stream: true };
+      extractor = extractOpenAIStreamDelta;
+      break;
+    case "mistral":
+      url = "https://api.mistral.ai/v1/chat/completions";
+      headers.Authorization = `Bearer ${key}`;
+      body = { model, messages, stream: true };
+      extractor = extractOpenAIStreamDelta;
+      break;
+    case "sambanova":
+      url = "https://api.sambanova.ai/v1/chat/completions";
+      headers.Authorization = `Bearer ${key}`;
+      body = { model, messages, stream: true };
+      extractor = extractOpenAIStreamDelta;
+      break;
+    case "zai":
+      url = "https://api.z.ai/api/paas/v4/chat/completions";
+      headers.Authorization = `Bearer ${key}`;
+      body = { model, messages, stream: true };
+      extractor = extractOpenAIStreamDelta;
+      break;
+    case "cohere":
+      url = "https://api.cohere.com/v2/chat";
+      headers.Authorization = `Bearer ${key}`;
+      body = { model, messages, stream: true };
+      extractor = extractCohereStreamDelta;
+      break;
+    case "openrouter":
+      url = "https://openrouter.ai/api/v1/chat/completions";
+      headers.Authorization = `Bearer ${key}`;
+      headers["HTTP-Referer"] = OPENROUTER_REFERER;
+      headers["X-Title"] = OPENROUTER_TITLE;
+      body = { model, messages, stream: true };
+      extractor = extractOpenAIStreamDelta;
+      break;
+  }
+
+  const startMs = Date.now();
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (err) {
+    const described = describeThrownError(err, allSecrets);
+    return {
+      ok: false,
+      emittedTokens: false,
+      status: described.status,
+      stage: "fetch",
+      errorName: described.errorName,
+      errorMessage: described.errorMessage,
+      message: described.message,
+    };
+  }
+
+  if (!response.ok) {
+    const rawText = await response.text().catch(() => "");
+    if (provider === "gemini") {
+      const parsedErr = parseGeminiApiError(rawText, response.status, allSecrets);
+      return {
+        ok: false,
+        emittedTokens: false,
+        status: response.status,
+        stage: "gemini_api",
+        geminiCode: parsedErr.geminiCode,
+        geminiStatus: parsedErr.geminiStatus,
+        message: parsedErr.message,
+      };
+    }
+    return {
+      ok: false,
+      emittedTokens: false,
+      status: response.status,
+      stage: "provider_api",
+      message: extractErrorMessage(rawText, response.status, allSecrets),
+    };
+  }
+
+  return consumeProviderSseStream(response, provider, extractor, allSecrets, onDelta, startMs);
+}
+
+function sendSseEvent(
+  controller: ReadableStreamDefaultController<Uint8Array>,
+  encoder: TextEncoder,
+  payload: unknown,
+): void {
+  controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+}
+
+async function runWithRotationStream(
+  messages: readonly ChatMessage[],
+  env: Env,
+  controller: ReadableStreamDefaultController<Uint8Array>,
+  encoder: TextEncoder,
+  attachments?: readonly ChatAttachment[],
+): Promise<void> {
+  const allSecrets = getAllSecrets(env);
+  if (allSecrets.length === 0) {
+    sendSseEvent(controller, encoder, {
+      type: "error",
+      error: "No AI provider API keys configured",
+      details: [],
+    });
+    return;
+  }
+
+  const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
+  const details: ProviderErrorDetail[] = [];
+
+  const streamAttempt = async (
+    provider: ProviderName,
+    key: string,
+    model: string,
+    keyStart: number,
+  ): Promise<
+    | { status: "done" }
+    | { status: "aborted_mid_stream" }
+    | { status: "failed_before_token"; err: UpstreamCallError }
+  > => {
+    let metaSent = false;
+    const outcome = await invokeProviderChatStream(
+      provider,
+      key,
+      model,
+      messages,
+      allSecrets,
+      (text) => {
+        if (!metaSent) {
+          metaSent = true;
+          sendSseEvent(controller, encoder, { type: "meta", provider, model });
+        }
+        sendSseEvent(controller, encoder, { type: "delta", text });
+      },
+      provider === "gemini" ? attachments : undefined,
+    );
+
+    if (outcome.ok) {
+      sendSseEvent(controller, encoder, {
+        type: "done",
+        provider,
+        model,
+        latencyMs: Math.max(0, Date.now() - keyStart),
+      });
+      return { status: "done" };
+    }
+
+    if (outcome.emittedTokens) {
+      const detail = formatCompletionErrorDetail(provider, outcome, allSecrets);
+      details.push(detail);
+      sendSseEvent(controller, encoder, {
+        type: "error",
+        error: detail.message || "Upstream stream interrupted",
+        details,
+      });
+      return { status: "aborted_mid_stream" };
+    }
+
+    return { status: "failed_before_token", err: outcome };
+  };
+
+  for (const provider of PROVIDER_ORDER) {
+    const keys = getProviderKeys(env, provider);
+    if (keys.length === 0) continue;
+
+    if (hasAttachments && provider !== "gemini") {
+      details.push({
+        provider,
+        stage: "provider_filter",
+        httpStatus: 415,
+        message: "Skipped (text-only provider; multimodal attachments require Gemini)",
+      });
+      continue;
+    }
+
+    for (const key of keys) {
+      const slotId = `${provider}:${fingerprintKey(key)}`;
+      const keyState = getKeyStatus(slotId, key, Date.now());
+      if (keyState.status === "invalid") {
+        details.push({
+          provider,
+          stage: "key_check",
+          httpStatus: 401,
+          message: "Key skipped (invalid)",
+        });
+        continue;
+      }
+      if (keyState.status === "cooldown") {
+        details.push({
+          provider,
+          stage: "key_check",
+          httpStatus: 429,
+          message: "Key temporarily skipped (cooldown active)",
+        });
+        continue;
+      }
+
+      const keyStart = Date.now();
+      let discovery = await discoverModels(provider, key, slotId, false, allSecrets);
+      if (!discovery.ok) {
+        details.push({
+          provider,
+          stage: "discovery",
+          httpStatus: discovery.status,
+          message: truncateAndRedact(discovery.message, allSecrets),
+        });
+        continue;
+      }
+
+      if (provider === "openrouter") {
+        const ordered: string[] = [];
+        for (const candidate of [...discovery.models, ...OPENROUTER_FALLBACK_MODELS]) {
+          if (!ordered.includes(candidate)) ordered.push(candidate);
+        }
+        const activeCandidates = ordered.filter(
+          (candidate) => !isModelInCooldown(slotId, candidate, Date.now()),
+        );
+        if (activeCandidates.length === 0) {
+          details.push({
+            provider,
+            stage: "key_check",
+            httpStatus: 429,
+            message: "Key/models temporarily skipped (cooldown active)",
+          });
+          continue;
+        }
+        let lastError: UpstreamCallError | null = null;
+        let hitRateLimitOnAll = true;
+        let stopKey = false;
+        for (const candidate of activeCandidates) {
+          const attempt = await streamAttempt(provider, key, candidate, keyStart);
+          if (attempt.status === "done" || attempt.status === "aborted_mid_stream") return;
+          const completion = attempt.err;
+          lastError = completion;
+          if (completion.status === 429) {
+            cooldownModel(slotId, candidate);
+            continue;
+          }
+          hitRateLimitOnAll = false;
+          if (completion.status === 404) {
+            cooldownModel(slotId, candidate);
+            continue;
+          }
+          if (completion.status === 503 || completion.status === 504) {
+            stopKey = true;
+            break;
+          }
+          markCooldownForStatus(slotId, completion.status);
+          stopKey = true;
+          break;
+        }
+        if (lastError && !stopKey && hitRateLimitOnAll && lastError.status === 429) {
+          keyCooldowns.set(slotId, {
+            kind: "cooldown",
+            until: Date.now() + OPENROUTER_MODEL_COOLDOWN_MS,
+          });
+        }
+        if (lastError) {
+          details.push(formatCompletionErrorDetail(provider, lastError, allSecrets));
+        }
+        continue;
+      }
+
+      if (provider === "gemini") {
+        let lastError: UpstreamCallError | null = null;
+        let refreshedOnce = false;
+        let candidates = orderGeminiModels(discovery.models, GEMINI_MODEL_PRIORITY);
+        for (let i = 0; i < candidates.length; i++) {
+          const model = candidates[i];
+          const attempt = await streamAttempt(provider, key, model, keyStart);
+          if (attempt.status === "done" || attempt.status === "aborted_mid_stream") return;
+          const completion = attempt.err;
+          if (completion.status === 404 && !refreshedOnce) {
+            refreshedOnce = true;
+            modelCache.delete(getModelCacheKey(provider, slotId));
+            const refreshed = await discoverModels(provider, key, slotId, true, allSecrets);
+            if (refreshed.ok && refreshed.models.length > 0) {
+              discovery = refreshed;
+              candidates = orderGeminiModels(discovery.models, GEMINI_MODEL_PRIORITY);
+              i = -1;
+              continue;
+            }
+          }
+          lastError = completion;
+          if (completion.status === 404 || completion.status === 503) continue;
+          if (completion.status === 504) break;
+          markCooldownForStatus(slotId, completion.status);
+          break;
+        }
+        if (lastError) {
+          details.push(formatCompletionErrorDetail(provider, lastError, allSecrets));
+        }
+        continue;
+      }
+
+      if (provider === "zai") {
+        let lastError: UpstreamCallError | null = null;
+        for (const model of discovery.models) {
+          const attempt = await streamAttempt(provider, key, model, keyStart);
+          if (attempt.status === "done" || attempt.status === "aborted_mid_stream") return;
+          const completion = attempt.err;
+          lastError = completion;
+          if (completion.status === 404 || completion.status === 503) continue;
+          markCooldownForStatus(slotId, completion.status);
+          break;
+        }
+        if (lastError) {
+          details.push(formatCompletionErrorDetail(provider, lastError, allSecrets));
+        }
+        continue;
+      }
+
+      let model = discovery.models[0];
+      let attempt = await streamAttempt(provider, key, model, keyStart);
+      if (attempt.status === "done" || attempt.status === "aborted_mid_stream") return;
+      let completion = attempt.err;
+      if (completion.status === 404) {
+        modelCache.delete(getModelCacheKey(provider, slotId));
+        discovery = await discoverModels(provider, key, slotId, true, allSecrets);
+        if (!discovery.ok) {
+          details.push({
+            provider,
+            stage: "discovery",
+            httpStatus: discovery.status,
+            message: truncateAndRedact(discovery.message, allSecrets),
+          });
+          continue;
+        }
+        model = discovery.models[0];
+        attempt = await streamAttempt(provider, key, model, keyStart);
+        if (attempt.status === "done" || attempt.status === "aborted_mid_stream") return;
+        completion = attempt.err;
+      }
+      markCooldownForStatus(slotId, completion.status);
+      details.push(formatCompletionErrorDetail(provider, completion, allSecrets));
+    }
+  }
+
+  sendSseEvent(controller, encoder, {
+    type: "error",
+    error: hasAttachments
+      ? "Gemini is unavailable to process multimodal attachments"
+      : "All AI providers are currently unavailable or rate-limited",
+    details,
+  });
 }
 
 function normalizeStringArray(value: unknown): string[] {
@@ -3490,7 +4178,7 @@ export default {
       return jsonResponse(report, report.valid ? 200 : report.stage === "size_check" ? 413 : 400);
     }
 
-    if (path === "/chat" && method === "POST") {
+    if ((path === "/chat" || path === "/chat/stream") && method === "POST") {
       const bodyResult = await readTextWithByteLimit(request, MAX_BODY_BYTES);
       if (!bodyResult.ok) {
         if (bodyResult.status === 413) {
@@ -3501,13 +4189,25 @@ export default {
             "Request body exceeds 5MB limit",
           );
         }
-        return jsonResponse({ error: bodyResult.error }, bodyResult.status);
+        return jsonResponse(
+          {
+            error: bodyResult.error,
+            details: [{ stage: "body_read", reason: bodyResult.error }],
+          },
+          bodyResult.status,
+        );
       }
       let parsed: unknown;
       try {
         parsed = JSON.parse(bodyResult.text);
       } catch {
-        return jsonResponse({ error: "Invalid JSON body" }, 400);
+        return jsonResponse(
+          {
+            error: "Invalid JSON body",
+            details: [{ stage: "parse", reason: "Invalid JSON body" }],
+          },
+          400,
+        );
       }
       const validation = validateChatRequest(parsed);
       if (!validation.ok) {
@@ -3527,7 +4227,13 @@ export default {
           Date.now(),
         )
       ) {
-        return jsonResponse({ error: "Rate limit exceeded for appId" }, 429);
+        return jsonResponse(
+          {
+            error: "Rate limit exceeded for appId",
+            details: [{ stage: "rate_limit", field: "appId", reason: "Rate limit exceeded" }],
+          },
+          429,
+        );
       }
       const effectiveSystemPrompt = appendModesDirective(
         validation.data.systemPrompt,
@@ -3537,6 +4243,46 @@ export default {
         validation.data.messages,
         effectiveSystemPrompt,
       );
+
+      if (path === "/chat/stream") {
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream<Uint8Array>({
+          async start(controller) {
+            try {
+              await runWithRotationStream(
+                messages,
+                env,
+                controller,
+                encoder,
+                validation.data.attachments,
+              );
+            } catch (err) {
+              const message = truncateAndRedact(err, getAllSecrets(env)) || "Stream error";
+              sendSseEvent(controller, encoder, {
+                type: "error",
+                error: message,
+                details: [{ stage: "stream", message }],
+              });
+            } finally {
+              try {
+                controller.close();
+              } catch {
+                // Stream already closed.
+              }
+            }
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: {
+            ...CORS_HEADERS,
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache",
+            Connection: "keep-alive",
+          },
+        });
+      }
+
       const result = await runWithRotation(messages, env, validation.data.attachments);
       if (!result.ok) {
         return jsonResponse({ error: result.error, details: result.details }, 503);
