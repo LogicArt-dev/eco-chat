@@ -28,7 +28,6 @@ const EXPECTED_PUBLIC_APP_ENTRIES = [
   "dar",
   "wejha",
   "rawy",
-  "siraaj",
   "sama",
   "sawn",
   "mizan",
@@ -54,7 +53,7 @@ const EXPECTED_CORE_MERGED: Record<string, string> = {
   atheer: "أثير — الراديو والبودكاست والقنوات",
   midan: "ميدان — المجتمع والدردشة",
   reesha: "ريشة — استوديو الوسائط",
-  dar: "دار — مركز النظام والمتجر والإعدادات",
+  dar: "دار — مركز النظام والمتجر والإعدادات والمصباح",
   wejha: "وجهة — السفر والمواصلات والتوصيل",
   rawy: "راوي — المعرفة والثقافة والأخبار",
 };
@@ -68,20 +67,19 @@ function readAppsJson(): {
   return JSON.parse(fs.readFileSync(filePath, "utf8"));
 }
 
-test("public/apps.json contains ONLY PUBLIC_WHITELIST entries (30 public apps)", () => {
+test("public/apps.json marks siraj deprecated/merged into dar and keeps 29 active public apps", () => {
   const data = readAppsJson();
   assert.equal(data.version, 3);
 
   const ids = Object.keys(data.apps);
   assert.equal(ids.length, 30);
-  assert.deepEqual([...ids].sort(), [...EXPECTED_PUBLIC_APP_ENTRIES].sort());
+  assert.deepEqual([...ids].sort(), [...EXPECTED_PUBLIC_APP_ENTRIES, "siraj"].sort());
 
-  // Every key in apps.json must be in PUBLIC_WHITELIST, public, and carry Rafeeq identity line
+  // Every key in apps.json must be in PUBLIC_WHITELIST and carry Rafeeq identity line
   for (const [id, entry] of Object.entries(data.apps)) {
     assert.ok(PUBLIC_WHITELIST.has(id), `${id} must be in PUBLIC_WHITELIST`);
-    assert.equal(entry.visibility, "public", `${id} must be public`);
-    assert.equal(entry.deprecated, undefined, `${id} must not have deprecated field`);
-    assert.equal(entry.disabled, undefined, `${id} must not have disabled field`);
+    assert.notEqual(entry.visibility, "private", `${id} must never be private`);
+    assert.notEqual(entry.personal, true, `${id} must never be personal`);
     assert.ok(
       typeof entry.systemPrompt === "string" &&
         entry.systemPrompt.includes("أنت رفيق، المساعد الرسمي لشركة LogicArt"),
@@ -89,19 +87,47 @@ test("public/apps.json contains ONLY PUBLIC_WHITELIST entries (30 public apps)",
     );
   }
 
+  // Siraj merged into Dar
+  const siraj = data.apps.siraj;
+  assert.ok(siraj, "Missing siraj entry");
+  assert.equal(siraj.deprecated, true);
+  assert.equal(siraj.disabled, true);
+  assert.equal(siraj.visibility, "hidden");
+  assert.equal(siraj.status, "merged");
+  assert.equal(siraj.built, false);
+  assert.equal(siraj.mergedInto, "dar");
+  assert.equal(siraj.url, null);
+
+  // Dar includes Flashlight / Siraj capability
+  const dar = data.apps.dar;
+  assert.ok(dar, "Missing dar entry");
+  assert.equal(dar.built, true);
+  assert.equal(dar.status, "live");
+  assert.equal(dar.visibility, "public");
+  assert.equal(dar.url, "https://dar.logicart.workers.dev");
+  assert.ok(String(dar.description).includes("المصباح"));
+  assert.ok(String(dar.description).includes("Flashlight"));
+  assert.ok(String(dar.welcome).includes("سراج"));
+  assert.ok(String(dar.systemPrompt).includes("Flashlight"));
+  assert.ok(String(dar.systemPrompt).includes("سراج"));
+
   // Core merged apps stay active and built
   for (const [id, nameAr] of Object.entries(EXPECTED_CORE_MERGED)) {
     const e = data.apps[id];
     assert.ok(e, `Missing core app ${id}`);
     assert.equal(e.nameAr, nameAr, `${id} nameAr mismatch`);
+    assert.equal(e.visibility, "public");
     assert.equal(e.built, true);
     assert.equal(e.status, "live");
     assert.equal(e.url, `https://${id}.logicart.workers.dev`);
   }
 
-  // Live vs planned apps
+  // Live vs planned active public apps
   for (const id of EXPECTED_PUBLIC_APP_ENTRIES) {
     const e = data.apps[id];
+    assert.equal(e.visibility, "public");
+    assert.equal(e.deprecated, undefined);
+    assert.equal(e.disabled, undefined);
     if (id === "sila") {
       assert.equal(e.status, "planned");
       assert.equal(e.built, false);
@@ -127,7 +153,7 @@ test("public/apps.json contains ONLY PUBLIC_WHITELIST entries (30 public apps)",
   assert.ok(String(data.apps.sawn.systemPrompt).includes("غير قانوني"));
 });
 
-test("appsLoader enforces PUBLIC_WHITELIST and maps unknown apps cleanly to default", async () => {
+test("appsLoader redirects siraj -> dar, hides deprecated apps, and enforces PUBLIC_WHITELIST", async () => {
   const data = readAppsJson();
   const originalFetch = globalThis.fetch;
   let capturedCacheMode: RequestCache | undefined;
@@ -147,12 +173,31 @@ test("appsLoader enforces PUBLIC_WHITELIST and maps unknown apps cleanly to defa
 
     const meta = getAppsRegistryMeta();
     assert.equal(meta.count, 30);
+    assert.deepEqual(meta.deprecatedApps, ["siraj"]);
+    assert.deepEqual(meta.hiddenApps, ["siraj"]);
+    assert.deepEqual(meta.disabledApps, ["siraj"]);
+    assert.equal(meta.privateApps.length, 0);
 
     const publicApps = getPublicApps(loaded);
     const publicIds = publicApps.map((a) => a.id).filter(Boolean) as string[];
-    assert.equal(publicIds.length, 30, `Expected 30 active public apps, found ${publicIds.length}`);
-    assert.ok(publicIds.includes("siraaj"));
+    assert.equal(publicIds.length, 29, `Expected 29 active public apps, found ${publicIds.length}`);
+    assert.ok(!publicIds.includes("siraj"), "siraj must be excluded from getPublicApps()");
+    assert.ok(publicIds.includes("dar"));
     assert.ok(publicIds.includes("sila"));
+
+    // siraj redirects to dar with merged status and notice metadata
+    const sirajResolved = resolveAppConfig("siraj", loaded);
+    assert.equal(sirajResolved.status, "merged");
+    assert.equal(sirajResolved.appId, "dar");
+    assert.equal(sirajResolved.mergedInto, "dar");
+    assert.equal(sirajResolved.deprecated, true);
+    assert.equal(sirajResolved.requestedAppId, "siraj");
+    assert.equal(sirajResolved.config.url, "https://dar.logicart.workers.dev");
+
+    // siraaj alias also redirects cleanly to dar
+    const siraajResolved = resolveAppConfig("siraaj", loaded);
+    assert.equal(siraajResolved.status, "merged");
+    assert.equal(siraajResolved.appId, "dar");
 
     // Both logicart and rafeeq resolve to official Rafeeq config
     assert.equal(resolveAppConfig("logicart", loaded).appId, "rafeeq");
@@ -164,7 +209,7 @@ test("appsLoader enforces PUBLIC_WHITELIST and maps unknown apps cleanly to defa
     assert.equal(unknown.status, "unknown");
     assert.equal(unknown.appId, "default");
 
-    // mergeAppsRegistry filters out any non-whitelisted entry and keeps built-in logicart/default
+    // mergeAppsRegistry filters out deprecated/disabled entries and non-whitelisted/private entries
     const directMerge = mergeAppsRegistry(APP_CONFIG, {
       apps: {
         ...data.apps,
@@ -176,11 +221,10 @@ test("appsLoader enforces PUBLIC_WHITELIST and maps unknown apps cleanly to defa
         },
       },
     });
+    assert.equal(directMerge.siraj, undefined);
     assert.equal(directMerge["unlisted-external-app"], undefined);
+    assert.equal(directMerge.dar.built, true);
     assert.equal(Object.keys(APP_CONFIG).length, 2);
-    assert.ok(APP_CONFIG.logicart);
-    assert.ok(APP_CONFIG.default);
-    assert.equal(directMerge.siraaj.built, true);
   } finally {
     globalThis.fetch = originalFetch;
     resetAppsLoaderCache();

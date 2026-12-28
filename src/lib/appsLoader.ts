@@ -47,6 +47,11 @@ function emptyMeta(): AppsRegistryMeta {
   };
 }
 
+const CANONICAL_MERGED_REDIRECTS: Record<string, string> = {
+  siraj: "dar",
+  siraaj: "dar",
+};
+
 let registryMeta: AppsRegistryMeta = emptyMeta();
 let mergedRedirects: Record<string, string> = {};
 let cachedMerged: AppsRegistry | null = null;
@@ -206,7 +211,7 @@ export async function loadApps(url = "/apps.json"): Promise<AppsRegistry> {
       const meta = extractAppsMeta(raw, Object.keys(merged).length);
 
       cachedMerged = merged;
-      mergedRedirects = { ...meta.mergedApps };
+      mergedRedirects = { ...CANONICAL_MERGED_REDIRECTS, ...meta.mergedApps };
       registryMeta = meta;
       return cachedMerged;
     } catch {
@@ -270,20 +275,26 @@ export function resolveAppConfig(
     };
   }
 
-  if (
-    isSafeKey(trimmed) &&
-    PUBLIC_WHITELIST.has(trimmed) &&
-    Object.prototype.hasOwnProperty.call(redirects, trimmed)
-  ) {
-    const targetId = redirects[trimmed];
-    const resolvedTarget = resolveCanonicalAppId(targetId, registry);
+  const effectiveRedirectTarget =
+    isSafeKey(trimmed) && PUBLIC_WHITELIST.has(trimmed)
+      ? Object.prototype.hasOwnProperty.call(redirects, trimmed)
+        ? redirects[trimmed]
+        : Object.prototype.hasOwnProperty.call(CANONICAL_MERGED_REDIRECTS, trimmed)
+          ? CANONICAL_MERGED_REDIRECTS[trimmed]
+          : null
+      : null;
+
+  if (effectiveRedirectTarget) {
+    const resolvedTarget = resolveCanonicalAppId(effectiveRedirectTarget, registry);
     if (resolvedTarget) {
       return {
         appId: resolvedTarget,
         requestedAppId: trimmed,
         status: "merged",
         mergedInto: resolvedTarget,
-        deprecated: registryMeta.deprecatedApps.includes(trimmed),
+        deprecated:
+          registryMeta.deprecatedApps.includes(trimmed) ||
+          Object.prototype.hasOwnProperty.call(CANONICAL_MERGED_REDIRECTS, trimmed),
         config: registry[resolvedTarget],
       };
     }

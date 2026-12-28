@@ -7,6 +7,7 @@ export type AppConfig = {
   nameAr?: string;
   nameEn?: string;
   category?: string;
+  description?: string;
   safeMode?: string;
   visibility?: AppVisibility;
   personal?: boolean;
@@ -86,6 +87,7 @@ export const PUBLIC_WHITELIST: ReadonlySet<string> = new Set([
   "dar",
   "wejha",
   "rawy",
+  "siraj",
   "siraaj",
   "sama",
   "sawn",
@@ -165,6 +167,10 @@ function normalizeAppEntry(raw: unknown, existing?: AppConfig, id?: string): App
 
   const category =
     typeof r.category === "string" && r.category.trim() ? r.category.trim() : existing?.category;
+  const description =
+    typeof r.description === "string" && r.description.trim()
+      ? r.description.trim()
+      : existing?.description;
   const safeMode =
     typeof r.safeMode === "string" && r.safeMode.trim() ? r.safeMode.trim() : existing?.safeMode;
   const visibility: AppVisibility | undefined =
@@ -207,6 +213,7 @@ function normalizeAppEntry(raw: unknown, existing?: AppConfig, id?: string): App
     ...(nameAr ? { nameAr } : {}),
     ...(nameEn ? { nameEn } : {}),
     ...(category ? { category } : {}),
+    ...(description ? { description } : {}),
     ...(safeMode ? { safeMode } : {}),
     ...(visibility ? { visibility } : {}),
     ...(typeof personal === "boolean" ? { personal } : {}),
