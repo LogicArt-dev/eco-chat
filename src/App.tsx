@@ -575,6 +575,7 @@ export function App() {
     const result = await requestWithRetry(payload, true, {
       signal: controller.signal,
       errorCopy: copy.gatewayError,
+      faceMatchTag: meta.faceMatchTag,
       onRetry: (attempt, maxAttempts) => {
         if (abortRef.current !== controller) return;
         setRetryStatus({ attempt, maxAttempts });

@@ -7,8 +7,13 @@ import {
   buildOwnerContextBlock,
 } from "../owner/ownerDefaults";
 import {
+  FORBIDDEN_OWNER_TERMS,
+  GLOBAL_TONE_RULES_BLOCK,
   MAX_RETRY_ATTEMPTS,
+  NEUTRAL_IMAGE_CONTEXT_BLOCK,
+  OWNER_FACE_CONFIRMATION_BLOCK,
   RETRY_BACKOFF_MS,
+  applyFaceMatchHardGate,
   formatRetryBannerText,
   isRetryableStatus,
   prependOwnerContext,
@@ -271,6 +276,101 @@ test("requestWithRetry prepends owner context, retries 503/429/network, falls ba
       if (!failRes.ok && !failRes.aborted) {
         assert.equal(failRes.error.httpStatus, status);
       }
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Hard Gate strictly strips all owner identity terms on unknown or non-face images and keeps owner on owner-match or pure text", async () => {
+  const pollutedPrompt = `${buildOwnerContextBlock()}\n\nأنت رفيق.\nاسم المستخدم: أحمد محمد سعد الدين\nملاحظة ذاكرة: المالك هو المهندس أحمد (01067736353) - logicart.dev@gmail.com - دور المالك مؤسس LogicArt.`;
+
+  // 1) Unknown face image -> ZERO forbidden owner terms, neutral block + tone rules
+  const unknownRes = applyFaceMatchHardGate(pollutedPrompt, {
+    attachments: [{ type: "image", faceMatch: "unknown" }],
+    messages: [{ role: "user", content: "[FACE_MATCH: UNKNOWN]\nمين ده؟" }],
+  });
+  assert.equal(unknownRes.hasImage, true);
+  assert.equal(unknownRes.hasOwnerFace, false);
+  assert.equal(unknownRes.hasUnknownOrOtherFace, true);
+  assert.ok(unknownRes.systemPrompt.includes(NEUTRAL_IMAGE_CONTEXT_BLOCK));
+  assert.ok(unknownRes.systemPrompt.includes(GLOBAL_TONE_RULES_BLOCK));
+  assert.ok(unknownRes.systemPrompt.includes("لا أعرف هذا الشخص."));
+  for (const term of FORBIDDEN_OWNER_TERMS) {
+    assert.equal(
+      unknownRes.systemPrompt.includes(term),
+      false,
+      `Forbidden owner term leaked into unknown-image prompt: "${term}"`
+    );
+  }
+
+  // 2) No-face image ("none" / null) -> ALSO hard-gated (no owner mention)
+  const noneRes = applyFaceMatchHardGate(pollutedPrompt, {
+    attachments: [{ type: "image", faceMatch: null }],
+    faceMatchTag: "NONE",
+    messages: [{ role: "user", content: "[FACE_MATCH: NONE]\nحلل الصورة" }],
+  });
+  assert.equal(noneRes.hasUnknownOrOtherFace, true);
+  assert.ok(noneRes.systemPrompt.includes(NEUTRAL_IMAGE_CONTEXT_BLOCK));
+  assert.ok(noneRes.systemPrompt.includes(GLOBAL_TONE_RULES_BLOCK));
+  for (const term of FORBIDDEN_OWNER_TERMS) {
+    assert.equal(noneRes.systemPrompt.includes(term), false);
+  }
+
+  // 3) Owner face image -> Full owner block + confirmation block + tone rules
+  const ownerRes = applyFaceMatchHardGate("أنت رفيق.", {
+    attachments: [{ type: "image", faceMatch: "owner" }],
+    faceMatchTag: "OWNER",
+    messages: [{ role: "user", content: "[FACE_MATCH: OWNER]\nمين ده؟" }],
+  });
+  assert.equal(ownerRes.hasOwnerFace, true);
+  assert.equal(ownerRes.hasUnknownOrOtherFace, false);
+  assert.ok(ownerRes.systemPrompt.includes(OWNER_FACE_CONFIRMATION_BLOCK));
+  assert.ok(ownerRes.systemPrompt.includes(OWNER_CONTEXT_HEADER));
+  assert.ok(ownerRes.systemPrompt.includes("أحمد محمد سعد الدين"));
+  assert.ok(ownerRes.systemPrompt.includes(GLOBAL_TONE_RULES_BLOCK));
+
+  // 4) Pure text chat (no images) -> Normal owner context + tone rules
+  const textRes = applyFaceMatchHardGate("أنت رفيق.", {
+    attachments: [],
+    messages: [{ role: "user", content: "تعرفني؟" }],
+  });
+  assert.equal(textRes.hasImage, false);
+  assert.equal(textRes.hasOwnerFace, false);
+  assert.equal(textRes.hasUnknownOrOtherFace, false);
+  assert.ok(textRes.systemPrompt.includes(OWNER_CONTEXT_HEADER));
+  assert.ok(textRes.systemPrompt.includes("أحمد محمد سعد الدين"));
+  assert.ok(textRes.systemPrompt.includes(GLOBAL_TONE_RULES_BLOCK));
+
+  // 5) End-to-end requestWithRetry payload check for friend's photo
+  const originalFetch = globalThis.fetch;
+  try {
+    let capturedBody: { systemPrompt: string; messages: Array<{ role: string; content: string }> } | null = null;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      capturedBody = JSON.parse(String(init?.body ?? "{}"));
+      return new Response(
+        JSON.stringify({ reply: "لا أعرف هذا الشخص.", provider: "g", model: "m", latencyMs: 10 }),
+        { status: 200 }
+      );
+    }) as typeof fetch;
+
+    const res = await requestWithRetry(
+      {
+        appId: "rafeeq",
+        messages: [{ role: "user", content: "[FACE_MATCH: UNKNOWN]\nمين ده؟" }],
+        systemPrompt: pollutedPrompt,
+        attachments: [{ type: "image", mime: "image/jpeg", data: "A".repeat(120), filename: "friend.jpg" }],
+      },
+      false,
+      { errorCopy: "err", faceMatchTag: "UNKNOWN", sleep: async () => {} }
+    );
+    assert.equal(res.ok, true);
+    assert.ok(capturedBody);
+    const body = capturedBody as { systemPrompt: string };
+    assert.ok(body.systemPrompt.includes("[سياق الصورة الحالية]"));
+    assert.ok(body.systemPrompt.includes("[قواعد النبرة]"));
+    for (const term of FORBIDDEN_OWNER_TERMS) {
+      assert.equal(body.systemPrompt.includes(term), false, `Gateway payload leaked: "${term}"`);
     }
   } finally {
     globalThis.fetch = originalFetch;

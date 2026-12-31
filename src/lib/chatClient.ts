@@ -15,6 +15,178 @@ export const RETRY_BACKOFF_MS: readonly number[] = [1000, 3000, 7000];
 export const RETRYABLE_STATUSES: ReadonlySet<number> = new Set([429, 500, 502, 503, 504]);
 export const NON_RETRYABLE_STATUSES: ReadonlySet<number> = new Set([400, 401, 403, 413]);
 
+export const NEUTRAL_IMAGE_CONTEXT_BLOCK = `[سياق الصورة الحالية]
+الصورة المرفقة لا تطابق المالك.
+أنت لا تعرف الشخص الموجود في الصورة إطلاقاً.
+قواعد صارمة:
+- ممنوع منعاً باتاً أن تقول إن الشخص في الصورة هو المالك أو المبرمج.
+- إذا سأل المستخدم "مين ده؟" أو "من هذا؟":
+  * إذا كان الشخص المشهور في الصورة معروفاً (ميسي، رونالدو، فنان، عالم...) فعرّفه باختصار.
+  * إذا كان شخصاً عادياً → رد فقط: "لا أعرف هذا الشخص."
+- ممنوع وصف ملامح الوجه أو التعليق على شكل الشخص.
+- لا تفترض أن مرسل الرسالة هو الشخص الموجود في الصورة.`;
+
+export const OWNER_FACE_CONFIRMATION_BLOCK = `[تأكيد بصمة الوجه]
+بصمة الوجه في الصورة تطابق المالك: المهندس أحمد محمد سعد الدين.
+إذا سأل "مين ده؟" → "ده المهندس أحمد محمد سعد الدين، مؤسس شركة LogicArt ومطور منظومة LogicArt OS."
+إذا قال "ده أنا" → "أهلاً يا أحمد، تشرفنا!"`;
+
+export const GLOBAL_TONE_RULES_BLOCK = `[قواعد النبرة]
+- كن ذكياً، ودوداً، مباشراً، ومختصراً.
+- ممنوع المبالغة المصرية: لا "منور"، لا "عاشت الأسامي"، لا "يا باشمهندس"، لا "يا هندسة"، لا "عبقري البرمجة"، لا "منور الدنيا"، لا "يا صديقي" في كل جملة.
+- ممنوع التعليق على الطعام أو الملابس أو المكان في الصورة إلا إذا طلب المستخدم ذلك صراحة.`;
+
+export const FORBIDDEN_OWNER_TERMS: readonly string[] = [
+  "أحمد",
+  "سعد الدين",
+  "المهندس",
+  "مؤسس LogicArt",
+  "01067736353",
+  "logicart.dev@gmail.com",
+  "دور المالك",
+];
+
+function appendGlobalToneRules(prompt: string): string {
+  const base = prompt.trim();
+  if (base.includes("[قواعد النبرة]")) return base;
+  return base ? `${base}\n\n${GLOBAL_TONE_RULES_BLOCK}` : GLOBAL_TONE_RULES_BLOCK;
+}
+
+/**
+ * Removes every owner-identity block and forbidden owner keyword from systemPrompt.
+ * Used as a strict hard gate when an image attachment does not match the owner face.
+ */
+export function stripOwnerIdentityFromPrompt(systemPrompt: string): string {
+  let text = systemPrompt ?? "";
+
+  // Drop the entire baked-in owner block up to the next non-owner section marker or end
+  text = text.replace(
+    /\[بيانات المالك\s*[—–-]\s*LogicArt\][\s\S]*?(?=\n\n\[(?!قواعد صارمة للتعرف على الوجوه|قواعد النبرة\s*[—–-]\s*LogicArt|تأكيد بصمة الوجه)|$)/g,
+    ""
+  );
+  // Drop standalone owner/face/tone blocks if present elsewhere
+  text = text.replace(
+    /\[تأكيد بصمة الوجه\][\s\S]*?(?=\n\n\[|$)/g,
+    ""
+  );
+  text = text.replace(
+    /\[قواعد صارمة للتعرف على الوجوه\][\s\S]*?(?=\n\n\[|$)/g,
+    ""
+  );
+  text = text.replace(
+    /\[قواعد النبرة\s*[—–-]\s*LogicArt\][\s\S]*?(?=\n\n\[|$)/g,
+    ""
+  );
+  // Drop explicit user name / memory lines mentioning the owner
+  text = text
+    .split("\n")
+    .filter((line) => {
+      const trimmed = line.trim();
+      if (trimmed.startsWith("اسم المستخدم:")) return false;
+      if (
+        /(?:أحمد|احمد|سعد الدين|المهندس|مؤسس\s+(?:شركة\s+)?LogicArt|01067736353|logicart\.dev@gmail\.com|دور المالك)/i.test(
+          trimmed
+        )
+      ) {
+        return false;
+      }
+      return true;
+    })
+    .join("\n");
+
+  // Defense-in-depth literal scrubbing
+  const literalPatterns = [
+    /مؤسس\s+شركة\s+LogicArt/gi,
+    /مؤسس\s+LogicArt/gi,
+    /أحمد\s+محمد\s+سعد\s+الدين/g,
+    /سعد\s+الدين/g,
+    /أحمد/g,
+    /احمد/g,
+    /المهندس/g,
+    /01067736353/g,
+    /logicart\.dev@gmail\.com/gi,
+    /دور\s+المالك/g,
+  ];
+  for (const re of literalPatterns) {
+    text = text.replace(re, "");
+  }
+
+  return text.replace(/\n{3,}/g, "\n\n").trim();
+}
+
+export interface HardGateAttachmentInput {
+  type: string;
+  faceMatch?: "owner" | "unknown" | "none" | null;
+}
+
+export interface HardGateResolution {
+  systemPrompt: string;
+  hasImage: boolean;
+  hasOwnerFace: boolean;
+  hasUnknownOrOtherFace: boolean;
+}
+
+export function applyFaceMatchHardGate(
+  rawSystemPrompt: string,
+  context?: {
+    attachments?: ReadonlyArray<HardGateAttachmentInput>;
+    faceMatchTag?: "OWNER" | "UNKNOWN" | "NONE" | null;
+    messages?: ReadonlyArray<{ role: string; content: string }>;
+  }
+): HardGateResolution {
+  const attachments = context?.attachments ?? [];
+  const hasImage = attachments.some((a) => a.type === "image");
+
+  const faceMatches = attachments
+    .filter((a) => a.type === "image")
+    .map((a) => a.faceMatch);
+
+  const lastUserContent = (() => {
+    const msgs = context?.messages ?? [];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i].role === "user") return msgs[i].content ?? "";
+    }
+    return "";
+  })();
+
+  const tagFromMsg = /^\s*\[FACE_MATCH:\s*(OWNER|UNKNOWN|NONE)\]/.exec(lastUserContent)?.[1] as
+    | "OWNER"
+    | "UNKNOWN"
+    | "NONE"
+    | undefined;
+  const effectiveTag = context?.faceMatchTag ?? tagFromMsg ?? null;
+
+  const hasOwnerFace =
+    hasImage && (faceMatches.includes("owner") || effectiveTag === "OWNER");
+  const hasUnknownOrOtherFace = hasImage && !hasOwnerFace;
+
+  let systemPrompt: string;
+
+  if (hasUnknownOrOtherFace) {
+    const stripped = stripOwnerIdentityFromPrompt(rawSystemPrompt);
+    systemPrompt = appendGlobalToneRules(
+      stripped
+        ? `${NEUTRAL_IMAGE_CONTEXT_BLOCK}\n\n${stripped}`
+        : NEUTRAL_IMAGE_CONTEXT_BLOCK
+    );
+  } else if (hasOwnerFace) {
+    const baseWithOwner = prependOwnerContext(rawSystemPrompt);
+    const withConfirm = baseWithOwner.includes("[تأكيد بصمة الوجه]")
+      ? baseWithOwner
+      : `${OWNER_FACE_CONFIRMATION_BLOCK}\n\n${baseWithOwner}`;
+    systemPrompt = appendGlobalToneRules(withConfirm);
+  } else {
+    systemPrompt = appendGlobalToneRules(prependOwnerContext(rawSystemPrompt));
+  }
+
+  return {
+    systemPrompt,
+    hasImage,
+    hasOwnerFace,
+    hasUnknownOrOtherFace,
+  };
+}
+
 export function prependOwnerContext(systemPrompt: string): string {
   const base = (systemPrompt ?? "").trim();
   if (base.startsWith(OWNER_CONTEXT_HEADER) || base.includes(OWNER_CONTEXT_HEADER)) {
@@ -75,6 +247,7 @@ export interface RetryRequestOptions {
   backoffMs?: readonly number[];
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   timeoutMs?: number;
+  faceMatchTag?: "OWNER" | "UNKNOWN" | "NONE" | null;
 }
 
 export type RetryRequestResult =
@@ -402,9 +575,25 @@ export async function requestWithRetry(
   isStream: boolean,
   options: RetryRequestOptions
 ): Promise<RetryRequestResult> {
+  const gated = applyFaceMatchHardGate(rawPayload.systemPrompt, {
+    attachments: rawPayload.attachments as ReadonlyArray<HardGateAttachmentInput> | undefined,
+    faceMatchTag: options.faceMatchTag,
+    messages: rawPayload.messages,
+  });
+
+  if (typeof console !== "undefined") {
+    console.log("[HardGate]", {
+      hasImage: gated.hasImage,
+      hasOwnerFace: gated.hasOwnerFace,
+      hasUnknownOrOtherFace: gated.hasUnknownOrOtherFace,
+      containsAhmed: gated.systemPrompt.includes("أحمد"),
+      systemPromptLength: gated.systemPrompt.length,
+    });
+  }
+
   const payload: GatewayRequestBody = {
     ...rawPayload,
-    systemPrompt: prependOwnerContext(rawPayload.systemPrompt),
+    systemPrompt: gated.systemPrompt,
   };
 
   const backoff = options.backoffMs ?? RETRY_BACKOFF_MS;
