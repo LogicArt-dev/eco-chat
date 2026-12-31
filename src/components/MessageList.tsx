@@ -3,6 +3,7 @@ import type { AppsRegistry } from "../appConfig";
 import type { UiCopy } from "../i18n";
 import type { StoredAttachmentPreview } from "../utils/attachments";
 import type { BrandMode, ChatMessage } from "../utils/chat";
+import { stripFaceMatchMetadata } from "../lib/faceId/tags";
 import { formatStreamingDisplayText } from "../utils/orchestrator";
 import { supportsSpeechSynthesis } from "../utils/speech";
 import { BotAvatar } from "./BotAvatar";
@@ -141,6 +142,7 @@ export function MessageList({
           {messages.map((msg, index) => {
             const isUser = msg.role === "user";
             if (isUser) {
+              const visibleUserText = stripFaceMatchMetadata(msg.content);
               return (
                 <article key={msg.id} className="message-row message-row-user msg-enter">
                   <div className="user-stack">
@@ -164,9 +166,9 @@ export function MessageList({
                           )}
                         </div>
                       )}
-                      {msg.content && (
+                      {visibleUserText && (
                         <p className="message-text" dir="auto">
-                          {msg.content}
+                          {visibleUserText}
                         </p>
                       )}
                     </div>

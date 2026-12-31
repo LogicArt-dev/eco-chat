@@ -24,6 +24,17 @@ import {
 import { formatStreamingDisplayText } from "./orchestrator";
 import { composeSystemPrompt } from "./settings";
 
+import {
+  OWNER_MATCH_THRESHOLD,
+  compareDescriptorToList,
+  euclideanDistance,
+} from "../lib/faceId/ownerMatcher";
+import {
+  prependFaceMatchTag,
+  resolveAttachmentFaceMatchTag,
+  stripFaceMatchMetadata,
+} from "../lib/faceId/tags";
+
 test("OWNER_DEFAULTS and public/owner-photo.jpg are baked in accurately", () => {
   assert.equal(OWNER_DEFAULTS.name, "أحمد محمد سعد الدين");
   assert.equal(OWNER_DEFAULTS.shortName, "أحمد");
@@ -36,22 +47,81 @@ test("OWNER_DEFAULTS and public/owner-photo.jpg are baked in accurately", () => 
   assert.equal(existsSync("public/owner-photo.jpg"), true);
 
   const block = buildOwnerContextBlock();
+  assert.equal(OWNER_CONTEXT_HEADER, "[بيانات المالك — LogicArt]");
   assert.ok(block.includes(OWNER_CONTEXT_HEADER));
   assert.ok(block.includes("01067736353"));
   assert.ok(block.includes("logicart.dev@gmail.com"));
-  assert.ok(block.includes("للتعرف الداخلي فقط"));
-  assert.ok(block.includes("لا تكتب هذه الصفات في الردود إطلاقاً."));
-  assert.ok(block.includes("[قواعد التعرف على الصور]"));
-  assert.ok(block.includes("إذا أرسل المستخدم صورة، لا تفترض أنه هو صاحب الصورة. الصورة مرجع."));
-  assert.ok(block.includes("ده المهندس أحمد محمد سعد الدين، مؤسس شركة LogicArt ومطور منظومة LogicArt OS — صديقي ومبرمجي."));
-  assert.ok(block.includes("طبعاً يا أحمد، أعرفك كويس."));
+  assert.ok(block.includes("[قواعد صارمة للتعرف على الوجوه]"));
+  assert.ok(block.includes("[FACE_MATCH: OWNER]"));
+  assert.ok(block.includes("[FACE_MATCH: UNKNOWN]"));
+  assert.ok(block.includes("[FACE_MATCH: NONE]"));
+  assert.ok(block.includes("ده المهندس أحمد محمد سعد الدين، مؤسس شركة LogicArt ومطور منظومة LogicArt OS."));
   assert.ok(block.includes("لا أعرف هذا الشخص."));
-  assert.ok(block.includes("لا تفترض أن كل من يكلمك هو أحمد."));
+  assert.ok(block.includes("[قواعد النبرة — LogicArt]"));
+  // Never inject physical photo description into the system prompt
+  assert.equal(block.includes("Fade قصير"), false);
+  assert.equal(block.includes("بشرة قمحية فاتحة"), false);
+  assert.equal(block.includes(OWNER_DEFAULTS.photoDesc), false);
 
   const prepended = prependOwnerContext("تعليمات أساسية");
   assert.ok(prepended.startsWith(OWNER_CONTEXT_HEADER));
   assert.ok(prepended.endsWith("تعليمات أساسية"));
   assert.equal(prependOwnerContext(prepended), prepended);
+});
+
+test("bundled face-api.js models and owner reference photos exist locally", () => {
+  const modelFiles = [
+    "public/models/tiny_face_detector_model-weights_manifest.json",
+    "public/models/tiny_face_detector_model-shard1",
+    "public/models/face_landmark_68_model-weights_manifest.json",
+    "public/models/face_landmark_68_model-shard1",
+    "public/models/face_recognition_model-weights_manifest.json",
+    "public/models/face_recognition_model-shard1",
+    "public/models/face_recognition_model-shard2",
+  ];
+  for (const file of modelFiles) {
+    assert.equal(existsSync(file), true, `Missing bundled model file: ${file}`);
+  }
+  for (let i = 0; i <= 5; i++) {
+    const facePath = `public/owner-faces/face-${i}.jpg`;
+    assert.equal(existsSync(facePath), true, `Missing owner reference face: ${facePath}`);
+  }
+});
+
+test("face matcher math and FACE_MATCH tag helpers work accurately", () => {
+  assert.equal(OWNER_MATCH_THRESHOLD, 0.55);
+  assert.equal(euclideanDistance([0, 0, 0], [3, 4, 0]), 5);
+  assert.equal(euclideanDistance([], []), Infinity);
+
+  const refA = new Array(128).fill(0.1);
+  const close = new Array(128).fill(0.12); // sqrt(128 * 0.0004) ~= 0.226 <= 0.55
+  const far = new Array(128).fill(0.2); // sqrt(128 * 0.01) ~= 1.131 > 0.55
+
+  const hit = compareDescriptorToList(close, [refA], 0.55);
+  assert.equal(hit.isOwner, true);
+  assert.ok(hit.minDistance < 0.25);
+
+  const miss = compareDescriptorToList(far, [refA], 0.55);
+  assert.equal(miss.isOwner, false);
+  assert.ok(miss.minDistance > 1.0);
+
+  assert.equal(resolveAttachmentFaceMatchTag([{ type: "pdf" }]), null);
+  assert.equal(resolveAttachmentFaceMatchTag([{ type: "image", faceMatch: null }]), "NONE");
+  assert.equal(resolveAttachmentFaceMatchTag([{ type: "image", faceMatch: "unknown" }]), "UNKNOWN");
+  assert.equal(
+    resolveAttachmentFaceMatchTag([
+      { type: "image", faceMatch: "unknown" },
+      { type: "image", faceMatch: "owner" },
+    ]),
+    "OWNER"
+  );
+
+  const tagged = prependFaceMatchTag("مين ده؟", "OWNER");
+  assert.equal(tagged, "[FACE_MATCH: OWNER]\nمين ده؟");
+  assert.equal(prependFaceMatchTag(tagged, "UNKNOWN"), "[FACE_MATCH: UNKNOWN]\nمين ده؟");
+  assert.equal(stripFaceMatchMetadata(tagged), "مين ده؟");
+  assert.equal(stripFaceMatchMetadata("[FACE_MATCH: NONE]\n"), "");
+  assert.equal(stripFaceMatchMetadata("رسالة عادية"), "رسالة عادية");
 });
 
 test("composeSystemPrompt injects image generation and planning mode protocols", () => {

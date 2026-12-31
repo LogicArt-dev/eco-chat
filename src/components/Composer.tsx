@@ -436,6 +436,22 @@ export function Composer({
                 <div className="attachment-meta">
                   <span className="attachment-name">{att.name}</span>
                   <span className="attachment-size">{formatBytes(att.sizeBytes)}</span>
+                  {att.type === "image" && !itemError && att.faceChecking && (
+                    <span className="face-match-badge is-checking" role="status">
+                      <span className="face-match-spinner" aria-hidden="true" />
+                      <span>جاري التعرف...</span>
+                    </span>
+                  )}
+                  {att.type === "image" && !itemError && !att.faceChecking && att.faceMatch === "owner" && (
+                    <span className="face-match-badge is-owner" role="status">
+                      ✓ معروف: أحمد محمد
+                    </span>
+                  )}
+                  {att.type === "image" && !itemError && !att.faceChecking && att.faceMatch === "unknown" && (
+                    <span className="face-match-badge is-unknown" role="status">
+                      شخص غير معروف
+                    </span>
+                  )}
                   {itemError && (
                     <span className="attachment-inline-err" role="alert">
                       {itemError}

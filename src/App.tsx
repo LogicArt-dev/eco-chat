@@ -14,6 +14,12 @@ import {
   formatRetryBannerText,
   requestWithRetry,
 } from "./lib/chatClient";
+import {
+  prependFaceMatchTag,
+  resolveAttachmentFaceMatchTag,
+  stripFaceMatchMetadata,
+  type FaceMatchTag,
+} from "./lib/faceId/tags";
 import { ChatHeader } from "./components/ChatHeader";
 import { Composer } from "./components/Composer";
 import { ErrorBanner } from "./components/ErrorBanner";
@@ -133,6 +139,7 @@ interface PendingRequestMeta {
   systemPromptOverride?: string;
   dialect: Dialect;
   attachments?: GatewayAttachment[];
+  faceMatchTag?: FaceMatchTag | null;
 }
 
 export function App() {
@@ -543,11 +550,27 @@ export function App() {
     setLoading(true);
     setError(null);
 
-    const payload = buildGatewayPayload(targetAppId, meta.history, registry, {
+    const rawPayload = buildGatewayPayload(targetAppId, meta.history, registry, {
       systemPromptOverride: meta.systemPromptOverride,
       dialect: meta.dialect,
       attachments: meta.attachments,
     });
+
+    const payload =
+      meta.faceMatchTag && rawPayload.messages.length > 0
+        ? {
+            ...rawPayload,
+            messages: rawPayload.messages.map((msg, idx) => {
+              const isLastUser =
+                msg.role === "user" && idx === rawPayload.messages.length - 1;
+              if (!isLastUser) return msg;
+              return {
+                ...msg,
+                content: prependFaceMatchTag(msg.content, meta.faceMatchTag),
+              };
+            }),
+          }
+        : rawPayload;
 
     const result = await requestWithRetry(payload, true, {
       signal: controller.signal,
@@ -706,6 +729,7 @@ export function App() {
     const composedContent = composeMessageWithAttachments(trimmed, activeAttachments);
     const storedPreviews = toStoredAttachmentPreviews(activeAttachments);
     const gatewayAttachments = sanitizeAttachmentsForGateway(activeAttachments);
+    const faceMatchTag = resolveAttachmentFaceMatchTag(activeAttachments);
 
     const userMessage: ChatMessage = {
       id: createId(),
@@ -749,6 +773,7 @@ export function App() {
       systemPromptOverride,
       dialect: effectiveDialect,
       attachments: gatewayAttachments.length > 0 ? gatewayAttachments : undefined,
+      faceMatchTag,
     });
   };
 
@@ -868,12 +893,62 @@ export function App() {
     } else {
       saveSessionMessages(activeSessionId, remaining);
     }
-    setDraft(targetMessage.content);
+    setDraft(stripFaceMatchMetadata(targetMessage.content));
     setFocusSignal((n) => n + 1);
   };
 
   const handleAddAttachments = (items: ChatAttachment[]) => {
-    setAttachments((prev) => [...prev, ...items]);
+    const flaggedItems = items.map((item) =>
+      item.type === "image" && !item.error
+        ? { ...item, faceChecking: true, faceMatch: null as "owner" | "unknown" | null }
+        : item
+    );
+    setAttachments((prev) => [...prev, ...flaggedItems]);
+
+    const imagesToScan = flaggedItems.filter((item) => item.type === "image" && !item.error);
+    if (imagesToScan.length === 0) return;
+
+    void import("./lib/faceId")
+      .then(({ analyzeImageForFaces }) => {
+        for (const item of imagesToScan) {
+          const sourceUrl =
+            item.previewUrl ||
+            (item.dataBase64 ? `data:image/jpeg;base64,${item.dataBase64}` : "");
+          if (!sourceUrl) {
+            setAttachments((prev) =>
+              prev.map((a) =>
+                a.id === item.id ? { ...a, faceChecking: false, faceMatch: null } : a
+              )
+            );
+            continue;
+          }
+          void analyzeImageForFaces(sourceUrl)
+            .then((res) => {
+              setAttachments((prev) =>
+                prev.map((a) =>
+                  a.id === item.id
+                    ? { ...a, faceChecking: false, faceMatch: res.faceMatch }
+                    : a
+                )
+              );
+            })
+            .catch((err) => {
+              console.warn("[FaceID] Background face scan failed:", err);
+              setAttachments((prev) =>
+                prev.map((a) =>
+                  a.id === item.id ? { ...a, faceChecking: false, faceMatch: null } : a
+                )
+              );
+            });
+        }
+      })
+      .catch((err) => {
+        console.warn("[FaceID] Lazy module load failed:", err);
+        const ids = new Set(imagesToScan.map((i) => i.id));
+        setAttachments((prev) =>
+          prev.map((a) => (ids.has(a.id) ? { ...a, faceChecking: false, faceMatch: null } : a))
+        );
+      });
   };
 
   const handleRemoveAttachment = (id: string) => {

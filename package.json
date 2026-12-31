@@ -30,6 +30,7 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
+    "face-api.js": "^0.22.2",
     "mammoth": "^1.13.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

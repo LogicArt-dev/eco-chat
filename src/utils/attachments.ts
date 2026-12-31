@@ -19,6 +19,8 @@ export interface ChatAttachment {
   textContent?: string; // extracted text for .txt/.md/.json/.csv/.docx
   metaNote?: string; // e.g. video metadata line
   error?: string; // inline per-attachment error blocking send
+  faceMatch?: "owner" | "unknown" | null;
+  faceChecking?: boolean;
 }
 
 export interface GatewayAttachment {
