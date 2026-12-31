@@ -1,4 +1,4 @@
-import { StrictMode } from "react";
+import { StrictMode, Suspense, lazy } from "react";
 import { createRoot } from "react-dom/client";
 
 // Locally bundled Typography Upgrade fonts (zero external CDNs)
@@ -12,6 +12,10 @@ import "@fontsource/plus-jakarta-sans/latin-500.css";
 
 import App from "./App";
 import "./styles.css";
+
+const FaceDebugPage = lazy(() => import("./pages/FaceDebugPage"));
+const isFaceDebugRoute =
+  window.location.pathname.replace(/\/+$/, "") === "/face-debug";
 
 // Register Service Worker in production only
 if (import.meta.env.PROD && "serviceWorker" in navigator) {
@@ -28,7 +32,13 @@ const rootElement = document.getElementById("root");
 if (rootElement) {
   createRoot(rootElement).render(
     <StrictMode>
-      <App />
+      {isFaceDebugRoute ? (
+        <Suspense fallback={<div className="face-debug-page">Loading /face-debug...</div>}>
+          <FaceDebugPage />
+        </Suspense>
+      ) : (
+        <App />
+      )}
     </StrictMode>
   );
 }
