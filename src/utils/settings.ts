@@ -1,6 +1,7 @@
 import { IMAGE_ANALYSIS_PROTOCOL, RAFEEQ_PERSONALITY_BLOCK } from "../appConfig";
 import { SETTINGS_STORAGE_KEY } from "../config";
 import type { ChatErrorState } from "./chat";
+import { IMAGE_GEN_PROTOCOL, PLANNING_MODE_PROTOCOL } from "./mediaGen";
 import { ORCHESTRATOR_ACTIONS_MAP_PROMPT } from "./orchestrator";
 
 export type Dialect = "ar-msr" | "ar-fusha" | "en";
@@ -183,6 +184,12 @@ export function composeSystemPrompt(options: {
   sections.push(ECOSYSTEM_KNOWLEDGE_PROMPT);
   if (!base.includes("[[ACTION:")) {
     sections.push(ORCHESTRATOR_ACTIONS_MAP_PROMPT);
+  }
+  if (!base.includes("[توليد الصور]")) {
+    sections.push(IMAGE_GEN_PROTOCOL);
+  }
+  if (!base.includes("[وضع التخطيط]")) {
+    sections.push(PLANNING_MODE_PROTOCOL);
   }
   if (options.diagnosticsMode) {
     sections.push(DIAGNOSTICS_DIRECTIVE);

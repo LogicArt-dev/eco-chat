@@ -70,6 +70,7 @@ interface ComposerProps {
   onRemoveAttachment: (id: string) => void;
   onSubmit: () => void;
   onStop?: () => void;
+  onOpenImageGen?: () => void;
   onToast?: (message: string) => void;
   focusSignal?: number;
 }
@@ -103,6 +104,7 @@ export function Composer({
   onRemoveAttachment,
   onSubmit,
   onStop,
+  onOpenImageGen,
   onToast,
   focusSignal = 0,
 }: ComposerProps) {
@@ -487,6 +489,19 @@ export function Composer({
         >
           <span aria-hidden="true">📎</span>
         </button>
+
+        {onOpenImageGen && (
+          <button
+            type="button"
+            className="attach-btn image-gen-btn"
+            onClick={onOpenImageGen}
+            aria-label="توليد صورة"
+            title="صف الصورة"
+            disabled={loading}
+          >
+            <span aria-hidden="true">🎨</span>
+          </button>
+        )}
 
         <textarea
           ref={textareaRef}

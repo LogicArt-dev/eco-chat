@@ -10,9 +10,14 @@ import {
   loadApps,
   resolveAppConfig,
 } from "./lib/appsLoader";
+import {
+  formatRetryBannerText,
+  requestWithRetry,
+} from "./lib/chatClient";
 import { ChatHeader } from "./components/ChatHeader";
 import { Composer } from "./components/Composer";
 import { ErrorBanner } from "./components/ErrorBanner";
+import { ImagePromptModal } from "./components/ImagePromptModal";
 import { MessageList } from "./components/MessageList";
 import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
@@ -31,6 +36,7 @@ import {
   type GatewayAttachment,
 } from "./utils/attachments";
 import {
+  buildGatewayPayload,
   createId,
   createSessionMeta,
   deleteSessionMessages,
@@ -43,14 +49,13 @@ import {
   saveSessionMessages,
   saveSessionsIndex,
   saveStoredMode,
-  sendChatRequest,
-  sendChatStreamRequest,
   trimMessages,
   type BrandMode,
   type ChatErrorState,
   type ChatMessage,
   type ChatSessionMeta,
 } from "./utils/chat";
+import { parseGeneratedImages } from "./utils/mediaGen";
 import {
   dispatchBusAction,
   initRafeeqBus,
@@ -177,12 +182,14 @@ export function App() {
   const [memory, setMemory] = useState<MemorySnapshot>(() => emptyMemorySnapshot());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
+  const [imageModalOpen, setImageModalOpen] = useState(false);
 
   const [draft, setDraft] = useState("");
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [focusSignal, setFocusSignal] = useState(0);
   const [loading, setLoading] = useState(false);
   const [streamingMessage, setStreamingMessage] = useState<ChatMessage | null>(null);
+  const [retryStatus, setRetryStatus] = useState<{ attempt: number; maxAttempts: number } | null>(null);
   const [error, setError] = useState<ChatErrorState | null>(null);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -399,6 +406,7 @@ export function App() {
     lastAttemptRef.current = null;
     setLoading(false);
     setStreamingMessage(null);
+    setRetryStatus(null);
   };
 
   const maybeSummarizeConversation = (
@@ -422,10 +430,12 @@ export function App() {
       content: `لخّص المحادثة التالية في جملتين واذكر 3 مواضيع رئيسية بصيغة JSON: {summary, topics}\n\n${transcript}`,
     };
 
-    void sendChatRequest(targetAppId, [promptMessage], {
-      errorCopy: copy.gatewayError,
-      registry,
+    const summaryPayload = buildGatewayPayload(targetAppId, [promptMessage], registry, {
       systemPromptOverride: "أرجع كائن JSON صالح فقط بالشكل: {\"summary\":\"...\",\"topics\":[\"...\",\"...\",\"...\"]}",
+    });
+
+    void requestWithRetry(summaryPayload, false, {
+      errorCopy: copy.gatewayError,
     })
       .then((res) => {
         if (!res.ok) return;
@@ -455,10 +465,11 @@ export function App() {
     targetSessionId: string,
     targetAppId: string,
     meta: PendingRequestMeta,
-    replyData: { reply: string; provider?: string; model?: string; latencyMs?: number },
+    replyData: { reply: string },
     executeActions = true
   ) => {
     const parsed = parseOrchestratorActions(replyData.reply);
+    const parsedImages = parseGeneratedImages(parsed.cleanedText);
     let executedBadges: ExecutedActionBadge[] | undefined;
 
     if (executeActions && parsed.actions.length > 0) {
@@ -481,10 +492,8 @@ export function App() {
     const assistantMessage: ChatMessage = {
       id: createId(),
       role: "assistant",
-      content: parsed.cleanedText || (executedBadges ? "" : replyData.reply),
-      provider: replyData.provider,
-      model: replyData.model,
-      latencyMs: replyData.latencyMs,
+      content: parsedImages.cleanedText,
+      ...(parsedImages.images.length > 0 ? { generatedImages: parsedImages.images } : {}),
       ...(executedBadges && executedBadges.length > 0 ? { actions: executedBadges } : {}),
     };
 
@@ -530,41 +539,35 @@ export function App() {
 
     const streamMsgId = createId();
     setStreamingMessage(null);
+    setRetryStatus(null);
     setLoading(true);
     setError(null);
 
-    const result = await sendChatStreamRequest(targetAppId, meta.history, {
-      signal: controller.signal,
-      errorCopy: copy.gatewayError,
-      registry,
+    const payload = buildGatewayPayload(targetAppId, meta.history, registry, {
       systemPromptOverride: meta.systemPromptOverride,
       dialect: meta.dialect,
       attachments: meta.attachments,
-      onMeta: ({ provider, model }) => {
+    });
+
+    const result = await requestWithRetry(payload, true, {
+      signal: controller.signal,
+      errorCopy: copy.gatewayError,
+      onRetry: (attempt, maxAttempts) => {
         if (abortRef.current !== controller) return;
-        setStreamingMessage((prev) => ({
-          id: prev?.id ?? streamMsgId,
-          role: "assistant",
-          content: prev?.content ?? "",
-          provider,
-          model,
-        }));
+        setRetryStatus({ attempt, maxAttempts });
+      },
+      onStreamReset: () => {
+        if (abortRef.current !== controller) return;
+        setStreamingMessage(null);
       },
       onDelta: (_delta, accumulated) => {
         if (abortRef.current !== controller) return;
-        setStreamingMessage((prev) => ({
-          id: prev?.id ?? streamMsgId,
+        setRetryStatus(null);
+        setStreamingMessage({
+          id: streamMsgId,
           role: "assistant",
           content: accumulated,
-          provider: prev?.provider,
-          model: prev?.model,
-        }));
-      },
-      onDone: ({ latencyMs, provider, model }) => {
-        if (abortRef.current !== controller) return;
-        setStreamingMessage((prev) =>
-          prev ? { ...prev, provider, model, latencyMs } : prev
-        );
+        });
       },
     });
 
@@ -572,11 +575,18 @@ export function App() {
     if (isCurrentController) {
       abortRef.current = null;
       setLoading(false);
+      setRetryStatus(null);
     }
     setStreamingMessage(null);
 
     if (result.ok) {
-      await finalizeAssistantReply(targetSessionId, targetAppId, meta, result.data, true);
+      await finalizeAssistantReply(
+        targetSessionId,
+        targetAppId,
+        meta,
+        { reply: result.data.reply },
+        true
+      );
       if (isCurrentController) {
         lastAttemptRef.current = null;
       }
@@ -588,11 +598,7 @@ export function App() {
         targetSessionId,
         targetAppId,
         meta,
-        {
-          reply: result.partialReply,
-          provider: result.meta?.provider,
-          model: result.meta?.model,
-        },
+        { reply: result.partialReply },
         false
       );
     }
@@ -1026,6 +1032,13 @@ export function App() {
           </div>
         )}
 
+        {retryStatus && (
+          <div className="retry-banner" role="status" aria-live="polite">
+            <span className="retry-spinner" aria-hidden="true" />
+            <span>{formatRetryBannerText(retryStatus.attempt, retryStatus.maxAttempts)}</span>
+          </div>
+        )}
+
         {error && (
           <ErrorBanner
             error={error}
@@ -1058,6 +1071,7 @@ export function App() {
           onRegenerate={handleRegenerate}
           onEditMessage={handleEditMessage}
           onQuickPrompt={(prompt) => sendMessageText(prompt)}
+          onToast={showToast}
         />
 
         <Composer
@@ -1071,6 +1085,7 @@ export function App() {
           onRemoveAttachment={handleRemoveAttachment}
           onSubmit={handleSend}
           onStop={cancelInFlight}
+          onOpenImageGen={() => setImageModalOpen(true)}
           onToast={showToast}
           focusSignal={focusSignal}
         />
@@ -1081,6 +1096,12 @@ export function App() {
           {toast}
         </div>
       )}
+
+      <ImagePromptModal
+        open={imageModalOpen}
+        onClose={() => setImageModalOpen(false)}
+        onSubmit={(desc) => sendMessageText(`ارسم: ${desc}`)}
+      />
 
       <SettingsModal
         open={settingsOpen}

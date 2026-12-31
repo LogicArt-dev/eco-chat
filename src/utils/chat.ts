@@ -15,6 +15,7 @@ import {
 } from "../config";
 import type { Lang } from "../i18n";
 import type { GatewayAttachment, StoredAttachmentPreview } from "./attachments";
+import type { GeneratedImageItem } from "./mediaGen";
 import type { ExecutedActionBadge } from "./orchestrator";
 import type { Dialect } from "./settings";
 
@@ -30,6 +31,7 @@ export interface ChatMessage {
   latencyMs?: number;
   attachments?: StoredAttachmentPreview[];
   actions?: ExecutedActionBadge[];
+  generatedImages?: GeneratedImageItem[];
 }
 
 export interface ChatSessionMeta {
@@ -274,6 +276,22 @@ export function parseStoredMessages(raw: string | null): ChatMessage[] {
           });
         }
         if (actions.length > 0) message.actions = actions;
+      }
+      if (Array.isArray(record.generatedImages)) {
+        const imgs: GeneratedImageItem[] = [];
+        for (const g of record.generatedImages) {
+          if (!g || typeof g !== "object") continue;
+          const gr = g as Record<string, unknown>;
+          if (typeof gr.prompt !== "string" || typeof gr.url !== "string") continue;
+          if (!gr.url.startsWith("https://image.pollinations.ai/")) continue;
+          imgs.push({
+            id: typeof gr.id === "string" && gr.id ? gr.id : createId(),
+            prompt: gr.prompt,
+            seed: typeof gr.seed === "number" && Number.isFinite(gr.seed) ? gr.seed : 42,
+            url: gr.url,
+          });
+        }
+        if (imgs.length > 0) message.generatedImages = imgs;
       }
       valid.push(message);
     }

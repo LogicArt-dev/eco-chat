@@ -162,9 +162,14 @@ export function formatStreamingDisplayText(
     if (!PUBLIC_WHITELIST.has(to)) return "";
     return `\n\n✓ ${formatActionBadgeText(to, registry)}\n\n`;
   });
-  const incompleteIdx = out.lastIndexOf("[[ACTION:");
-  if (incompleteIdx !== -1 && out.indexOf("]]", incompleteIdx) === -1) {
-    out = out.slice(0, incompleteIdx);
+  const incompleteActionIdx = out.lastIndexOf("[[ACTION:");
+  if (incompleteActionIdx !== -1 && out.indexOf("]]", incompleteActionIdx) === -1) {
+    out = out.slice(0, incompleteActionIdx);
+  }
+  out = out.replace(/\[\[IMAGE:\s*[^\]]+\]\]/g, "");
+  const incompleteImageIdx = out.lastIndexOf("[[IMAGE:");
+  if (incompleteImageIdx !== -1 && out.indexOf("]]", incompleteImageIdx) === -1) {
+    out = out.slice(0, incompleteImageIdx);
   }
   return out.replace(/\n{3,}/g, "\n\n").trim();
 }

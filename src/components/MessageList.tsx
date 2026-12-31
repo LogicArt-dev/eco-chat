@@ -6,6 +6,7 @@ import type { BrandMode, ChatMessage } from "../utils/chat";
 import { formatStreamingDisplayText } from "../utils/orchestrator";
 import { supportsSpeechSynthesis } from "../utils/speech";
 import { BotAvatar } from "./BotAvatar";
+import { GeneratedImageCard } from "./GeneratedImageCard";
 import { MarkdownContent } from "./MarkdownContent";
 
 interface MessageListProps {
@@ -23,6 +24,7 @@ interface MessageListProps {
   onRegenerate: () => void;
   onEditMessage: (messageId: string) => void;
   onQuickPrompt: (prompt: string) => void;
+  onToast?: (message: string) => void;
 }
 
 function renderAttachmentIcon(type: StoredAttachmentPreview["type"]): string {
@@ -55,6 +57,7 @@ export function MessageList({
   onRegenerate,
   onEditMessage,
   onQuickPrompt,
+  onToast,
 }: MessageListProps) {
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -185,13 +188,6 @@ export function MessageList({
             const isLastAssistant = index === lastAssistantIndex;
             const isSpeaking = speakingId === msg.id;
             const displayContent = formatStreamingDisplayText(msg.content, registry);
-            const metaLabel = [
-              msg.provider && msg.provider !== "unknown" ? msg.provider : null,
-              msg.model && msg.model !== "unknown" ? msg.model : null,
-              typeof msg.latencyMs === "number" && msg.latencyMs > 0 ? `${msg.latencyMs}ms` : null,
-            ]
-              .filter(Boolean)
-              .join(" · ");
 
             return (
               <article key={msg.id} className="message-row message-row-assistant msg-enter">
@@ -199,6 +195,13 @@ export function MessageList({
                 <div className="assistant-stack">
                   <div className="bubble bubble-assistant">
                     {displayContent && <MarkdownContent content={displayContent} copy={copy} />}
+                    {msg.generatedImages && msg.generatedImages.length > 0 && (
+                      <div className="gen-images-grid">
+                        {msg.generatedImages.map((img) => (
+                          <GeneratedImageCard key={img.id} image={img} onToast={onToast} />
+                        ))}
+                      </div>
+                    )}
                     {msg.actions && msg.actions.length > 0 && (
                       <div className="orchestrator-actions-row">
                         {msg.actions.map((act) => (
@@ -250,12 +253,6 @@ export function MessageList({
                         </button>
                       )}
                     </div>
-
-                    {metaLabel && (
-                      <span className="assistant-meta" dir="ltr">
-                        {metaLabel}
-                      </span>
-                    )}
                   </div>
                 </div>
               </article>
@@ -272,15 +269,6 @@ export function MessageList({
                     copy={copy}
                   />
                 </div>
-                {(streamingMessage.provider || streamingMessage.model) && (
-                  <div className="assistant-footer">
-                    <span className="assistant-meta" dir="ltr">
-                      {[streamingMessage.provider, streamingMessage.model]
-                        .filter((x) => Boolean(x) && x !== "unknown")
-                        .join(" · ")}
-                    </span>
-                  </div>
-                )}
               </div>
             </article>
           )}

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { APP_VERSION } from "../config";
 import type { UiCopy } from "../i18n";
+import { OWNER_DEFAULTS } from "../owner/ownerDefaults";
 import type { BrandMode } from "../utils/chat";
 import {
   exportMemoryJson,
@@ -405,6 +406,24 @@ export function SettingsModal({
               <p className="about-version" dir="ltr">
                 {copy.aboutVersionLabel} {APP_VERSION}
               </p>
+
+              <div className="owner-about-card">
+                <img
+                  src={OWNER_DEFAULTS.photoUrl}
+                  alt={`${OWNER_DEFAULTS.title} ${OWNER_DEFAULTS.name}`}
+                  className="owner-about-avatar"
+                />
+                <div className="owner-about-info">
+                  <div className="owner-about-name">
+                    {OWNER_DEFAULTS.title} {OWNER_DEFAULTS.name}
+                  </div>
+                  <div className="owner-about-role">{OWNER_DEFAULTS.role}</div>
+                  <div className="owner-about-bio">{OWNER_DEFAULTS.bio}</div>
+                  <div className="owner-about-meta" dir="ltr">
+                    {OWNER_DEFAULTS.email} · {OWNER_DEFAULTS.phone}
+                  </div>
+                </div>
+              </div>
             </div>
           )}
         </div>
