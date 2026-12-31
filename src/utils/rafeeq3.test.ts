@@ -39,9 +39,14 @@ test("OWNER_DEFAULTS and public/owner-photo.jpg are baked in accurately", () => 
   assert.ok(block.includes(OWNER_CONTEXT_HEADER));
   assert.ok(block.includes("01067736353"));
   assert.ok(block.includes("logicart.dev@gmail.com"));
-  assert.ok(block.includes(OWNER_DEFAULTS.photoDesc));
-  assert.ok(block.includes("مين اللي برمجك؟"));
-  assert.ok(block.includes("تعرفني؟"));
+  assert.ok(block.includes("للتعرف الداخلي فقط"));
+  assert.ok(block.includes("لا تكتب هذه الصفات في الردود إطلاقاً."));
+  assert.ok(block.includes("[قواعد التعرف على الصور]"));
+  assert.ok(block.includes("إذا أرسل المستخدم صورة، لا تفترض أنه هو صاحب الصورة. الصورة مرجع."));
+  assert.ok(block.includes("ده المهندس أحمد محمد سعد الدين، مؤسس شركة LogicArt ومطور منظومة LogicArt OS — صديقي ومبرمجي."));
+  assert.ok(block.includes("طبعاً يا أحمد، أعرفك كويس."));
+  assert.ok(block.includes("لا أعرف هذا الشخص."));
+  assert.ok(block.includes("لا تفترض أن كل من يكلمك هو أحمد."));
 
   const prepended = prependOwnerContext("تعليمات أساسية");
   assert.ok(prepended.startsWith(OWNER_CONTEXT_HEADER));
