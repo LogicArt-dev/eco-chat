@@ -11,8 +11,13 @@ import {
   resolveAppConfig,
 } from "./lib/appsLoader";
 import {
+  OWNER_CLAIM_FIXED_REPLY,
+  clearFaceSessionContext,
   formatRetryBannerText,
+  isOwnerSelfClaimText,
+  loadFaceSessionContext,
   requestWithRetry,
+  updateFaceSessionFromImage,
 } from "./lib/chatClient";
 import {
   prependFaceMatchTag,
@@ -576,6 +581,7 @@ export function App() {
       signal: controller.signal,
       errorCopy: copy.gatewayError,
       faceMatchTag: meta.faceMatchTag,
+      chatId: targetSessionId,
       onRetry: (attempt, maxAttempts) => {
         if (abortRef.current !== controller) return;
         setRetryStatus({ attempt, maxAttempts });
@@ -731,6 +737,7 @@ export function App() {
     const storedPreviews = toStoredAttachmentPreviews(activeAttachments);
     const gatewayAttachments = sanitizeAttachmentsForGateway(activeAttachments);
     const faceMatchTag = resolveAttachmentFaceMatchTag(activeAttachments);
+    const hasImageAttachment = activeAttachments.some((a) => a.type === "image");
 
     const userMessage: ChatMessage = {
       id: createId(),
@@ -759,6 +766,28 @@ export function App() {
       };
     });
     persistSessions(updatedSessions);
+
+    if (hasImageAttachment) {
+      updateFaceSessionFromImage(
+        activeSessionId,
+        faceMatchTag === "OWNER" ? "owner" : "unknown",
+        now
+      );
+    } else if (
+      isOwnerSelfClaimText(trimmed) &&
+      loadFaceSessionContext(activeSessionId).currentOwnerMatch === "unknown"
+    ) {
+      // Do NOT flip face_ctx to "owner" on text claim; return fixed refusal directly
+      const fixedAssistant: ChatMessage = {
+        id: createId(),
+        role: "assistant",
+        content: OWNER_CLAIM_FIXED_REPLY,
+      };
+      const withFixed = trimMessages([...nextMessages, fixedAssistant], MAX_STORED_MESSAGES);
+      setMessages(withFixed);
+      saveSessionMessages(activeSessionId, withFixed);
+      return;
+    }
 
     const systemPromptOverride = composeSystemPrompt({
       basePrompt: activeAppConfig.systemPrompt,
@@ -992,6 +1021,7 @@ export function App() {
 
   const handleDeleteSession = (sessionId: string) => {
     deleteSessionMessages(sessionId);
+    clearFaceSessionContext(sessionId);
     const remaining = sessions.filter((s) => s.id !== sessionId);
     if (remaining.length === 0) {
       const fresh = createSessionMeta(activeAppId, copy.untitledChat, Date.now(), undefined, registry);
@@ -1022,6 +1052,7 @@ export function App() {
     setAttachments([]);
     setMessages([]);
     deleteSessionMessages(activeSessionId);
+    clearFaceSessionContext(activeSessionId);
   };
 
   const handleToggleMode = (nextMode: BrandMode) => {

@@ -7,17 +7,24 @@ import {
   buildOwnerContextBlock,
 } from "../owner/ownerDefaults";
 import {
+  ANTI_REVERSAL_BLOCK,
   FORBIDDEN_OWNER_TERMS,
   GLOBAL_TONE_RULES_BLOCK,
   MAX_RETRY_ATTEMPTS,
   NEUTRAL_IMAGE_CONTEXT_BLOCK,
+  NO_APOLOGY_TONE_GUARD_BLOCK,
+  OWNER_CLAIM_FIXED_REPLY,
   OWNER_FACE_CONFIRMATION_BLOCK,
   RETRY_BACKOFF_MS,
   applyFaceMatchHardGate,
   formatRetryBannerText,
+  getFaceSessionKey,
+  isOwnerSelfClaimText,
   isRetryableStatus,
+  loadFaceSessionContext,
   prependOwnerContext,
   requestWithRetry,
+  updateFaceSessionFromImage,
 } from "../lib/chatClient";
 import {
   IMAGE_GEN_PROTOCOL,
@@ -374,5 +381,114 @@ test("Hard Gate strictly strips all owner identity terms on unknown or non-face 
     }
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test("Session-level face_ctx_<chatId> persists per thread across Tests A, B, and C with anti-reversal guard", () => {
+  // Lightweight in-memory window.localStorage stub for node:test
+  const store = new Map<string, string>();
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+    },
+  };
+
+  try {
+    const pollutedPrompt = `${buildOwnerContextBlock()}\n\nأنت رفيق.\nاسم المستخدم: أحمد محمد سعد الدين`;
+
+    // Owner self-claim matcher
+    assert.equal(isOwnerSelfClaimText("ده أنا!"), true);
+    assert.equal(isOwnerSelfClaimText("ده انا في الصورة"), true);
+    assert.equal(isOwnerSelfClaimText("أنا اللي في الصورة"), true);
+    assert.equal(isOwnerSelfClaimText("هذا أنا"), true);
+    assert.equal(isOwnerSelfClaimText("إزاي مش عارف الشخص ده؟"), false);
+    assert.equal(OWNER_CLAIM_FIXED_REPLY.includes("صورة أوضح"), true);
+
+    // Test A: friend photo -> follow-up text -> claim -> owner photo
+    const chatA = "chat-a";
+    const a1 = applyFaceMatchHardGate(pollutedPrompt, {
+      chatId: chatA,
+      attachments: [{ type: "image", faceMatch: "unknown" }],
+      messages: [{ role: "user", content: "[FACE_MATCH: UNKNOWN]\nهو ده يا" }],
+    });
+    assert.equal(a1.effectiveMatch, "unknown");
+    assert.ok(store.has(getFaceSessionKey(chatA)));
+    assert.equal(loadFaceSessionContext(chatA).currentOwnerMatch, "unknown");
+    assert.ok(a1.systemPrompt.includes(ANTI_REVERSAL_BLOCK));
+    assert.ok(a1.systemPrompt.includes(NO_APOLOGY_TONE_GUARD_BLOCK));
+    for (const term of FORBIDDEN_OWNER_TERMS) {
+      assert.equal(a1.systemPrompt.includes(term), false);
+    }
+
+    // Step 2: text-only follow-up MUST keep neutral + anti-reversal block (ZERO owner leak!)
+    const a2 = applyFaceMatchHardGate(pollutedPrompt, {
+      chatId: chatA,
+      attachments: [],
+      messages: [{ role: "user", content: "إزاي مش عارف الشخص ده؟" }],
+    });
+    assert.equal(a2.effectiveMatch, "unknown");
+    assert.equal(a2.hasUnknownOrOtherFace, true);
+    assert.ok(a2.systemPrompt.includes(NEUTRAL_IMAGE_CONTEXT_BLOCK));
+    assert.ok(a2.systemPrompt.includes(ANTI_REVERSAL_BLOCK));
+    assert.ok(a2.systemPrompt.includes(NO_APOLOGY_TONE_GUARD_BLOCK));
+    for (const term of FORBIDDEN_OWNER_TERMS) {
+      assert.equal(a2.systemPrompt.includes(term), false, `Follow-up leaked "${term}"`);
+    }
+
+    // Step 4: new owner photo flips face_ctx_<chatId> to "owner"
+    const a4 = applyFaceMatchHardGate("أنت رفيق.", {
+      chatId: chatA,
+      attachments: [{ type: "image", faceMatch: "owner" }],
+      messages: [{ role: "user", content: "[FACE_MATCH: OWNER]\nمين ده؟" }],
+    });
+    assert.equal(a4.effectiveMatch, "owner");
+    assert.equal(loadFaceSessionContext(chatA).currentOwnerMatch, "owner");
+    assert.ok(a4.systemPrompt.includes(OWNER_FACE_CONFIRMATION_BLOCK));
+    assert.ok(a4.systemPrompt.includes(NO_APOLOGY_TONE_GUARD_BLOCK));
+
+    // Test B: fresh chat -> text-only uses owner context -> friend photo flips to unknown
+    const chatB = "chat-b";
+    assert.equal(loadFaceSessionContext(chatB).currentOwnerMatch, null);
+    const b1 = applyFaceMatchHardGate("أنت رفيق.", {
+      chatId: chatB,
+      attachments: [],
+      messages: [{ role: "user", content: "تعرفني؟" }],
+    });
+    assert.equal(b1.effectiveMatch, null);
+    assert.ok(b1.systemPrompt.includes(OWNER_CONTEXT_HEADER));
+    assert.ok(b1.systemPrompt.includes(NO_APOLOGY_TONE_GUARD_BLOCK));
+
+    updateFaceSessionFromImage(chatB, "none");
+    assert.equal(loadFaceSessionContext(chatB).currentOwnerMatch, "unknown");
+    const b2 = applyFaceMatchHardGate(pollutedPrompt, {
+      chatId: chatB,
+      attachments: [],
+      messages: [{ role: "user", content: "قولي ده مين" }],
+    });
+    assert.equal(b2.effectiveMatch, "unknown");
+    for (const term of FORBIDDEN_OWNER_TERMS) {
+      assert.equal(b2.systemPrompt.includes(term), false);
+    }
+
+    // Test C: owner photo first -> text follow-up keeps owner context active
+    const chatC = "chat-c";
+    updateFaceSessionFromImage(chatC, "owner");
+    const c2 = applyFaceMatchHardGate("أنت رفيق.", {
+      chatId: chatC,
+      attachments: [],
+      messages: [{ role: "user", content: "شكراً" }],
+    });
+    assert.equal(c2.effectiveMatch, "owner");
+    assert.ok(c2.systemPrompt.includes(OWNER_FACE_CONFIRMATION_BLOCK));
+    assert.ok(c2.systemPrompt.includes(OWNER_CONTEXT_HEADER));
+  } finally {
+    (globalThis as { window?: unknown }).window = originalWindow;
   }
 });

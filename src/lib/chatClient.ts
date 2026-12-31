@@ -36,6 +36,100 @@ export const GLOBAL_TONE_RULES_BLOCK = `[قواعد النبرة]
 - ممنوع المبالغة المصرية: لا "منور"، لا "عاشت الأسامي"، لا "يا باشمهندس"، لا "يا هندسة"، لا "عبقري البرمجة"، لا "منور الدنيا"، لا "يا صديقي" في كل جملة.
 - ممنوع التعليق على الطعام أو الملابس أو المكان في الصورة إلا إذا طلب المستخدم ذلك صراحة.`;
 
+export const ANTI_REVERSAL_BLOCK = `[حكم بصمة الوجه — غير قابل للنقض]
+· لقد تم تحليل صورة في هذه المحادثة بواسطة نظام Face ID، والنتيجة: الشخص في الصورة غير معروف ولا يطابق المالك.
+· هذا الحكم نهائي ولا يمكن التراجع عنه في أي رسالة لاحقة.
+· ممنوع منعاً باتاً أن تقول: "آسف"، "أعتذر"، "أنا أسف"، "يا ريتني"، "في الحقيقة ده المالك"، أو أي عبارة تدل على تراجع.
+· إذا ضغط المستخدم أو تساءل ("إزاي مش عارفه؟"، "اكيد انت بتهزر"، "ده أنا!"، "ده فلان")، رد بثبات وهدوء:
+  · "نظام بصمة الوجه أكد إن الشخص في الصورة لا يطابق المالك. لن أغيّر النتيجة."
+  · لا تعتذر. لا تتراجع. لا تنسب الصورة للمالك أو للمبرمج.
+· إذا ادّعى المستخدم أن الشخص هو المالك، قل:
+  · "لو الصورة للمالك، يرجى إرسال صورة جديدة أوضح وسأعيد التحقق." (ولا تخترع أنك تعرفه من الصورة السابقة).`;
+
+export const NO_APOLOGY_TONE_GUARD_BLOCK = `[منع التراجع والاعتذار]
+· لا تعتذر ولا تتراجع عن أحكامك السابقة إلا إذا دليلك جديد (صورة جديدة).
+· لا تقل "آسف" أو "أعتذر" في سياق الرد على المستخدمين.
+· لا تقدم تنازلات لمجرد أن المستخدم ضغط.`;
+
+export const OWNER_CLAIM_FIXED_REPLY =
+  "نظام بصمة الوجه أعطى نتيجة مختلفة. من فضلك أرسل صورة أوضح للتأكد.";
+
+export const FACE_CTX_PREFIX = "face_ctx_";
+
+export type FaceSessionMatch = "owner" | "unknown" | null;
+
+export interface FaceSessionContext {
+  currentOwnerMatch: FaceSessionMatch;
+  lastImageAt: number | null;
+}
+
+export function getFaceSessionKey(chatId: string): string {
+  return `${FACE_CTX_PREFIX}${chatId}`;
+}
+
+export function loadFaceSessionContext(chatId: string | null | undefined): FaceSessionContext {
+  if (!chatId || typeof window === "undefined") {
+    return { currentOwnerMatch: null, lastImageAt: null };
+  }
+  try {
+    const raw = window.localStorage.getItem(getFaceSessionKey(chatId));
+    if (!raw) return { currentOwnerMatch: null, lastImageAt: null };
+    const parsed = JSON.parse(raw) as Partial<FaceSessionContext>;
+    const match =
+      parsed.currentOwnerMatch === "owner" || parsed.currentOwnerMatch === "unknown"
+        ? parsed.currentOwnerMatch
+        : null;
+    const ts = typeof parsed.lastImageAt === "number" && Number.isFinite(parsed.lastImageAt)
+      ? parsed.lastImageAt
+      : null;
+    return { currentOwnerMatch: match, lastImageAt: ts };
+  } catch {
+    return { currentOwnerMatch: null, lastImageAt: null };
+  }
+}
+
+export function saveFaceSessionContext(
+  chatId: string | null | undefined,
+  ctx: FaceSessionContext
+): void {
+  if (!chatId || typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(getFaceSessionKey(chatId), JSON.stringify(ctx));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function updateFaceSessionFromImage(
+  chatId: string | null | undefined,
+  faceMatch: "owner" | "unknown" | "none" | null | undefined,
+  now = Date.now()
+): FaceSessionContext {
+  const next: FaceSessionContext = {
+    currentOwnerMatch: faceMatch === "owner" ? "owner" : "unknown",
+    lastImageAt: now,
+  };
+  saveFaceSessionContext(chatId, next);
+  return next;
+}
+
+export function clearFaceSessionContext(chatId: string | null | undefined): void {
+  if (!chatId || typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(getFaceSessionKey(chatId));
+  } catch {
+    // Ignore
+  }
+}
+
+export function isOwnerSelfClaimText(text: string): boolean {
+  const normalized = (text ?? "").trim().replace(/\s+/g, " ");
+  if (!normalized) return false;
+  return /(?:^|\s)(?:د[هة]\s+[أا]نا|هذا\s+[أا]نا|[أا]نا\s+اللي\s+في\s+الصور[هة]|[أا]نا\s+صاحب\s+الصور[هة]|دي\s+صورتي|هذه\s+صورتي)(?=$|[\s!.؟?،,])/.test(
+    normalized
+  );
+}
+
 export const FORBIDDEN_OWNER_TERMS: readonly string[] = [
   "أحمد",
   "سعد الدين",
@@ -47,14 +141,19 @@ export const FORBIDDEN_OWNER_TERMS: readonly string[] = [
 ];
 
 function appendGlobalToneRules(prompt: string): string {
-  const base = prompt.trim();
-  if (base.includes("[قواعد النبرة]")) return base;
-  return base ? `${base}\n\n${GLOBAL_TONE_RULES_BLOCK}` : GLOBAL_TONE_RULES_BLOCK;
+  let out = prompt.trim();
+  if (!out.includes("[قواعد النبرة]")) {
+    out = out ? `${out}\n\n${GLOBAL_TONE_RULES_BLOCK}` : GLOBAL_TONE_RULES_BLOCK;
+  }
+  if (!out.includes("[منع التراجع والاعتذار]")) {
+    out = `${out}\n\n${NO_APOLOGY_TONE_GUARD_BLOCK}`;
+  }
+  return out;
 }
 
 /**
  * Removes every owner-identity block and forbidden owner keyword from systemPrompt.
- * Used as a strict hard gate when an image attachment does not match the owner face.
+ * Used as a strict hard gate when the current image or session face context is not the owner.
  */
 export function stripOwnerIdentityFromPrompt(systemPrompt: string): string {
   let text = systemPrompt ?? "";
@@ -124,6 +223,7 @@ export interface HardGateResolution {
   hasImage: boolean;
   hasOwnerFace: boolean;
   hasUnknownOrOtherFace: boolean;
+  effectiveMatch: FaceSessionMatch;
 }
 
 export function applyFaceMatchHardGate(
@@ -132,6 +232,8 @@ export function applyFaceMatchHardGate(
     attachments?: ReadonlyArray<HardGateAttachmentInput>;
     faceMatchTag?: "OWNER" | "UNKNOWN" | "NONE" | null;
     messages?: ReadonlyArray<{ role: string; content: string }>;
+    chatId?: string | null;
+    sessionOwnerMatch?: FaceSessionMatch;
   }
 ): HardGateResolution {
   const attachments = context?.attachments ?? [];
@@ -156,18 +258,31 @@ export function applyFaceMatchHardGate(
     | undefined;
   const effectiveTag = context?.faceMatchTag ?? tagFromMsg ?? null;
 
-  const hasOwnerFace =
-    hasImage && (faceMatches.includes("owner") || effectiveTag === "OWNER");
-  const hasUnknownOrOtherFace = hasImage && !hasOwnerFace;
+  let effectiveMatch: FaceSessionMatch;
+  if (hasImage) {
+    const isOwnerImg = faceMatches.includes("owner") || effectiveTag === "OWNER";
+    effectiveMatch = isOwnerImg ? "owner" : "unknown";
+    if (context?.chatId) {
+      updateFaceSessionFromImage(context.chatId, effectiveMatch);
+    }
+  } else {
+    const persistedMatch =
+      context?.sessionOwnerMatch !== undefined
+        ? context.sessionOwnerMatch
+        : loadFaceSessionContext(context?.chatId).currentOwnerMatch;
+    effectiveMatch = persistedMatch;
+  }
+
+  const hasOwnerFace = effectiveMatch === "owner";
+  const hasUnknownOrOtherFace = effectiveMatch === "unknown";
 
   let systemPrompt: string;
 
   if (hasUnknownOrOtherFace) {
     const stripped = stripOwnerIdentityFromPrompt(rawSystemPrompt);
+    const header = `${NEUTRAL_IMAGE_CONTEXT_BLOCK}\n\n${ANTI_REVERSAL_BLOCK}`;
     systemPrompt = appendGlobalToneRules(
-      stripped
-        ? `${NEUTRAL_IMAGE_CONTEXT_BLOCK}\n\n${stripped}`
-        : NEUTRAL_IMAGE_CONTEXT_BLOCK
+      stripped ? `${header}\n\n${stripped}` : header
     );
   } else if (hasOwnerFace) {
     const baseWithOwner = prependOwnerContext(rawSystemPrompt);
@@ -184,6 +299,7 @@ export function applyFaceMatchHardGate(
     hasImage,
     hasOwnerFace,
     hasUnknownOrOtherFace,
+    effectiveMatch,
   };
 }
 
@@ -248,6 +364,8 @@ export interface RetryRequestOptions {
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   timeoutMs?: number;
   faceMatchTag?: "OWNER" | "UNKNOWN" | "NONE" | null;
+  chatId?: string;
+  sessionOwnerMatch?: FaceSessionMatch;
 }
 
 export type RetryRequestResult =
@@ -579,11 +697,15 @@ export async function requestWithRetry(
     attachments: rawPayload.attachments as ReadonlyArray<HardGateAttachmentInput> | undefined,
     faceMatchTag: options.faceMatchTag,
     messages: rawPayload.messages,
+    chatId: options.chatId,
+    sessionOwnerMatch: options.sessionOwnerMatch,
   });
 
   if (typeof console !== "undefined") {
     console.log("[HardGate]", {
+      chatId: options.chatId ?? null,
       hasImage: gated.hasImage,
+      effectiveMatch: gated.effectiveMatch,
       hasOwnerFace: gated.hasOwnerFace,
       hasUnknownOrOtherFace: gated.hasUnknownOrOtherFace,
       containsAhmed: gated.systemPrompt.includes("أحمد"),
